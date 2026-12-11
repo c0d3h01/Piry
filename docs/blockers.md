@@ -17,3 +17,6 @@ Not done by the build session: the backend is tested locally in workerd only.
 
 ## B3. Android release signing
 Release builds need a signing key the owner creates and keeps (`keytool -genkeypair ...`), plus Play Console access if published. Debug builds work without it.
+
+## B4. Desktop code signing
+macOS needs an Apple Developer ID certificate and notarization credentials; Windows needs an Authenticode certificate. Without them the bundles CI builds are unsigned and will show OS warnings.

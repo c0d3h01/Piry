@@ -15,6 +15,7 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev libxdo-dev
       - run: make core-lint core-test
 
   backend:
@@ -51,3 +52,22 @@ jobs:
       - run: make android
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/29.0.14206865
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p pity-desktop --locked
+      - run: cargo install tauri-cli --version '^2' --locked
+      - run: cargo tauri build
+        working-directory: desktop/src-tauri
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pity-desktop-${{ matrix.os }}
+          path: target/release/bundle/
