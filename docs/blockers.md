@@ -14,3 +14,6 @@ Needs the owner's Cloudflare account. Steps once logged in (`npx wrangler login`
 3. `npx wrangler secret put PRELOGIN_SECRET` (a long random value, e.g. `openssl rand -base64 32`).
 4. `npx wrangler d1 migrations apply pity --remote`, then `npm run deploy`.
 Not done by the build session: the backend is tested locally in workerd only.
+
+## B3. Android release signing
+Release builds need a signing key the owner creates and keeps (`keytool -genkeypair ...`), plus Play Console access if published. Debug builds work without it.

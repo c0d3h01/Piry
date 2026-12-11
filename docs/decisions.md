@@ -41,3 +41,12 @@ Prelogin and login do not reveal whether an email exists. Registration does (409
 
 ## D13. Rate limiting in D1
 Failed logins and recovery attempts are limited to 10 per email per 15 minutes in a D1 table. This needs no extra binding. A Cloudflare rate-limiting rule on `/v1/login` per IP is recommended at deploy time as well.
+
+## D14. Android minimum API 30
+`setUserAuthenticationParameters` (per-use strong biometric keys) needs API 30. Android 10 and older are not supported.
+
+## D15. Android dependency versions
+Compose BOM 2026.06.01 with AGP 8.13. Newer Compose (1.13) requires compileSdk 37 and AGP 9.1, and SDK 37 was not yet published as a stable platform when this was built. Upgrade together.
+
+## D16. Android session token at rest
+The bearer token is encrypted with a non-auth Keystore key. It only grants access to ciphertext, but a stolen token would let someone delete items, so it is not stored in plain prefs.

@@ -1,5 +1,5 @@
 # One entry point for local checks. CI runs the same targets.
-.PHONY: check lint test core-lint core-test backend-lint backend-test
+.PHONY: check lint test core-lint core-test backend-lint backend-test android
 
 check: lint test
 
@@ -18,3 +18,7 @@ backend-lint:
 
 backend-test:
 	cd backend && npm test
+
+# Needs ANDROID_HOME, the NDK and `cargo install cargo-ndk`; see android/README.md.
+android:
+	cd android && ./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug

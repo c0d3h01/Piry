@@ -1,0 +1,27 @@
+[package]
+name = "pity-ffi"
+description = "UniFFI bindings (Kotlin, Swift) over pity-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "pity_ffi"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+pity-core = { path = ".." }
+uniffi = "0.31"
+serde = "1"
+serde_json = "1"
+thiserror = "2"
+zeroize = "1"

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core"]
+members = ["core", "core/ffi"]
 
 [workspace.package]
 edition = "2021"
@@ -11,3 +11,9 @@ publish = false
 [profile.release]
 lto = true
 codegen-units = 1
+
+# Argon2 at 64 MiB is very slow unoptimized; keep tests fast.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
