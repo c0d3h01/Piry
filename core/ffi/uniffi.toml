@@ -1,0 +1,4 @@
+[bindings.kotlin]
+# Generate code that is safe on Android API levels below 33 (no java.lang.ref.Cleaner).
+android = true
+android_cleaner = true

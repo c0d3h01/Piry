@@ -4,7 +4,9 @@
 #![forbid(unsafe_code)]
 
 pub mod account;
+pub mod client;
 pub mod crypto;
+pub mod generator;
 pub mod item;
 pub mod sync;
 pub mod totp;

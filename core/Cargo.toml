@@ -23,6 +23,8 @@ base64 = "0.22"
 data-encoding = "2"
 unicode-normalization = "0.1"
 thiserror = "2"
+url = "2.5.9"
+psl = "2.1.276"
 
 [dev-dependencies]
 hex = "0.4"
