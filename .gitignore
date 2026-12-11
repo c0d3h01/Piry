@@ -11,3 +11,4 @@ local.properties
 *.jks
 .env
 .env.*
+extension/build/
