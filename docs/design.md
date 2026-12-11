@@ -137,3 +137,6 @@ Local storage on every client: the last sync response (ciphertext) plus the wrap
 7. Browser extension.
 8. Import/export and encrypted backups.
 9. Security review pass and README.
+
+## 10. Test vectors
+The core's tests check our wrappers against published vectors: RFC 9106 §5.3 (Argon2id), draft-irtf-cfrg-xchacha-03 §A.3.1 (XChaCha20-Poly1305, through the Pity envelope), RFC 5869 A.3 (HKDF-SHA256) and RFC 6238 Appendix B (TOTP, SHA-1/256/512). The password → `auth_key`/`kek` derivation is pinned by a vector that `core/tests/crosscheck_vectors.py` reproduces with libargon2 and pyca/cryptography.

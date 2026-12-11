@@ -1,2 +1,35 @@
 //! Pity core: vault format, crypto, sync protocol, import/export.
+//!
+//! Every platform links this crate. It never logs, and its errors never carry secret values.
 #![forbid(unsafe_code)]
+
+pub mod account;
+pub mod crypto;
+pub mod item;
+pub mod sync;
+pub mod totp;
+
+/// Errors are deliberately coarse: no variant carries user data.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum Error {
+    #[error("malformed input")]
+    Format,
+    #[error("unsupported format version")]
+    UnsupportedVersion,
+    #[error("decryption failed (wrong key or tampered data)")]
+    Decrypt,
+    #[error("key derivation failed")]
+    Kdf,
+    #[error("server offered KDF parameters below the minimum")]
+    WeakKdf,
+    #[error("crypto operation failed")]
+    Crypto,
+    #[error("invalid recovery key")]
+    RecoveryKey,
+    #[error("invalid TOTP secret or URI")]
+    Totp,
+    #[error("password too short")]
+    WeakPassword,
+    #[error("unknown item")]
+    NotFound,
+}
