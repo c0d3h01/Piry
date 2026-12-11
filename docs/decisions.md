@@ -50,3 +50,9 @@ Compose BOM 2026.06.01 with AGP 8.13. Newer Compose (1.13) requires compileSdk 3
 
 ## D16. Android session token at rest
 The bearer token is encrypted with a non-auth Keystore key. It only grants access to ciphertext, but a stolen token would let someone delete items, so it is not stored in plain prefs.
+
+## D17. Desktop on Tauri 2 with a framework-free UI
+One Rust binary for macOS and Windows that links the core directly. The UI is ~300 lines of vanilla JS rendered with `textContent` only, so vault data cannot inject markup. No Tauri plugins are enabled.
+
+## D18. No biometric unlock on desktop yet
+Touch ID and Windows Hello need per-platform native code to guard a key the way Android's Keystore does. Storing the account key in the plain OS credential store would be weaker than the password, so desktop is password-only for now.

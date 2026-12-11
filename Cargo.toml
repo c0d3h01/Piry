@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "core/ffi"]
+members = ["core", "core/ffi", "desktop/src-tauri"]
 
 [workspace.package]
 edition = "2021"
