@@ -105,7 +105,8 @@ Errors: `{"error": "<code>"}` with no echo of input values. Request bodies are c
 ## 5. Sharing
 1. Owner fetches the recipient's public key, shows its fingerprint (first 16 bytes of SHA-256, hex in groups of 4) for optional out-of-band check, and pins it.
 2. Owner creates `share_key`, seals it to each member (including themself), and moves items into the share by rewrapping their `item_key` under `share_key`.
-3. Removing a member: owner creates a new `share_key`, rewraps every item key in the share, and replaces sealed keys for remaining members. Until rotation completes, the removed member could still decrypt ciphertext they already downloaded; that is unavoidable.
+3. Moving an item out of a share is refused by the server (other members would never learn it left). Clients copy the item into the personal vault and delete it from the share.
+4. Removing a member: owner creates a new `share_key`, rewraps every item key in the share, and replaces sealed keys for remaining members. Until rotation completes, the removed member could still decrypt ciphertext they already downloaded; that is unavoidable.
 
 ## 6. Clients
 

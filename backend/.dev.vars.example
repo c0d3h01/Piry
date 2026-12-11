@@ -1,0 +1,2 @@
+# Copy to .dev.vars for `wrangler dev`. Use a long random value; never commit .dev.vars.
+PRELOGIN_SECRET=change-me
