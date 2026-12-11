@@ -56,3 +56,12 @@ One Rust binary for macOS and Windows that links the core directly. The UI is ~3
 
 ## D18. No biometric unlock on desktop yet
 Touch ID and Windows Hello need per-platform native code to guard a key the way Android's Keystore does. Storing the account key in the plain OS credential store would be weaker than the password, so desktop is password-only for now.
+
+## D19. Extension keeps the account key in storage.session while unlocked
+MV3 service workers are killed after ~30 s idle. Keeping the key only in worker memory would lock the vault constantly. `chrome.storage.session` is memory-only, cleared on browser exit, and not readable by content scripts. Auto-lock (5 min) removes it.
+
+## D20. Extension session token in storage.local
+The bearer token is stored unencrypted in extension storage (like a cookie). It grants access to ciphertext only. Encrypting it under the account key would force a full login after every restart, since unlock is offline.
+
+## D21. Sender check by URL, not by tab
+The worker accepts messages only from URLs under the extension's own origin. Checking `sender.tab` alone would also refuse the popup when it is opened as a tab.

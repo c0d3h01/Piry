@@ -20,3 +20,6 @@ Release builds need a signing key the owner creates and keeps (`keytool -genkeyp
 
 ## B4. Desktop code signing
 macOS needs an Apple Developer ID certificate and notarization credentials; Windows needs an Authenticode certificate. Without them the bundles CI builds are unsigned and will show OS warnings.
+
+## B5. Extension store listings
+Publishing needs a Chrome Web Store developer account and an addons.mozilla.org account. Unpacked loading works without them.

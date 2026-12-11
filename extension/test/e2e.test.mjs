@@ -1,0 +1,89 @@
+// End to end: the real Rust core (as wasm) against the real Worker (wrangler dev, local D1).
+// Proves the client and server agree on the wire format, auth, sync and conflicts.
+import { spawn } from "node:child_process";
+import { writeFileSync, rmSync, existsSync } from "node:fs";
+import { createRequire } from "node:module";
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import path from "node:path";
+import { apiCall, apiJson, sync } from "../src/sync.js";
+
+const require = createRequire(import.meta.url);
+const pity = require("../build/node-pkg/pity_wasm.js");
+const backend = path.resolve(import.meta.dirname, "../../backend");
+const PORT = 8787 + Math.floor(Math.random() * 1000);
+const server = `http://127.0.0.1:${PORT}`;
+let wrangler;
+let persistDir;
+
+before(async () => {
+  writeFileSync(path.join(backend, ".dev.vars"), "PRELOGIN_SECRET=e2e-test-only\n");
+  persistDir = path.join(backend, `.wrangler/e2e-${PORT}`);
+  const run = (args) =>
+    new Promise((ok, fail) => {
+      const p = spawn("npx", ["wrangler", ...args], { cwd: backend, stdio: "ignore" });
+      p.on("exit", (c) => (c === 0 ? ok() : fail(new Error(`wrangler ${args[0]} exited ${c}`))));
+    });
+  await run(["d1", "migrations", "apply", "pity", "--local", "--persist-to", persistDir]);
+  wrangler = spawn("npx", ["wrangler", "dev", "--port", String(PORT), "--ip", "127.0.0.1", "--persist-to", persistDir], { cwd: backend, stdio: "ignore" });
+  for (let i = 0; i < 120; i++) {
+    try {
+      if ((await fetch(`${server}/health`)).ok) return;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error("wrangler dev did not start");
+});
+
+after(() => {
+  wrangler?.kill();
+  rmSync(path.join(backend, ".dev.vars"), { force: true });
+  if (persistDir && existsSync(persistDir)) rmSync(persistDir, { recursive: true, force: true });
+});
+
+async function login(email, password) {
+  const prelogin = await apiJson(server, null, "POST", "/v1/prelogin", JSON.stringify({ email }));
+  const keys = pity.deriveLogin(password, JSON.stringify(prelogin));
+  const res = await apiJson(server, null, "POST", "/v1/login", JSON.stringify({ email, auth_key: keys.authKey() }));
+  return { client: keys.open(JSON.stringify(res.bundle), null), http: (m, p, b) => apiCall(server, res.token, m, p, b) };
+}
+
+test("register, sync across two devices, conflict copy, wrong password", { timeout: 120_000 }, async () => {
+  const email = `e2e-${Date.now()}@example.com`;
+  const password = "correct horse battery staple";
+
+  const reg = pity.register(email, password);
+  await apiJson(server, null, "POST", "/v1/register", reg.registration);
+  assert.match(reg.recoveryKey, /^([A-Z2-7]{4}-){12}[A-Z2-7]{4}$/);
+
+  const a = await login(email, password);
+  const b = await login(email, password);
+
+  const id = a.client.upsert(null, JSON.stringify({ type: "login", name: "GitHub", login: { username: "octo", password: "pw-1", uris: ["https://github.com"] } }));
+  await sync(a.client, a.http);
+  await sync(b.client, b.http);
+  assert.equal(JSON.parse(b.client.get(id)).login.password, "pw-1");
+  assert.equal(JSON.parse(b.client.matchingLogins("https://github.com/login")).length, 1);
+
+  // Concurrent edits: A wins the race, B's edit becomes a conflict copy.
+  a.client.upsert(id, JSON.stringify({ type: "login", name: "GitHub", login: { username: "octo", password: "pw-a" } }));
+  b.client.upsert(id, JSON.stringify({ type: "login", name: "GitHub", login: { username: "octo", password: "pw-b" } }));
+  await sync(a.client, a.http);
+  await sync(b.client, b.http);
+  await sync(a.client, a.http);
+  const names = (c) => JSON.parse(c.summaries()).map((s) => s.name).sort();
+  assert.deepEqual(names(a.client), ["GitHub", "GitHub (conflict)"]);
+  assert.deepEqual(names(b.client), names(a.client));
+  assert.equal(JSON.parse(a.client.get(id)).login.password, "pw-a");
+
+  // The server only ever saw ciphertext.
+  const raw = await apiCall(server, null, "GET", "/v1/sync?since=0");
+  assert.equal(raw.status, 401);
+  const pulled = (await b.http("GET", "/v1/sync?since=0")).text;
+  assert.ok(!pulled.includes("pw-a") && !pulled.includes("GitHub") && !pulled.includes("octo"));
+
+  // Wrong password fails at login, not later.
+  const prelogin = await apiJson(server, null, "POST", "/v1/prelogin", JSON.stringify({ email }));
+  const bad = pity.deriveLogin("wrong password here", JSON.stringify(prelogin));
+  await assert.rejects(apiJson(server, null, "POST", "/v1/login", JSON.stringify({ email, auth_key: bad.authKey() })), /bad_credentials/);
+});
