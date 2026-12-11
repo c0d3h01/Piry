@@ -11,7 +11,7 @@ core-lint:
 	cargo clippy --workspace --all-targets -- -D warnings
 
 core-test:
-	cargo test --workspace
+	cargo test --workspace --locked
 
 backend-lint:
 	cd backend && npm run lint

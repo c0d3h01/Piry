@@ -26,3 +26,9 @@ All clients are installed apps or extensions. This removes the "server serves ma
 
 ## D8. Default KDF parameters
 Argon2id m=64 MiB, t=3, p=4 (RFC 9106 second recommendation). Stored per account so they can be raised later.
+
+## D9. Crate generation
+Core pins the mature RustCrypto line (argon2 0.5, chacha20poly1305 0.10, crypto_box 0.9, hkdf 0.12) rather than the newest pre-1.0 releases, because those are the versions in wide production use. Upgrade together once the new line is stable.
+
+## D10. KDF downgrade floor
+Clients refuse server-supplied Argon2id params below m=19 MiB, t=2, p=1 (OWASP minimum) so a malicious server cannot make offline guessing cheap.
