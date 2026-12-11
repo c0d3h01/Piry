@@ -1,0 +1,139 @@
+# Pity design
+
+Pity is a zero-knowledge secrets manager. Every client links one Rust core (`core/`) that owns the vault format, all crypto, the sync protocol and import/export. The backend is a Cloudflare Worker with D1 (metadata + ciphertext) and R2 (encrypted backups). The server stores ciphertext only.
+
+## 1. Crypto
+
+All primitives come from RustCrypto crates (see threat-model.md, A7). Constructions below compose their public APIs; nothing is hand-rolled.
+
+| Purpose | Primitive |
+|---|---|
+| Password KDF | Argon2id v1.3, m = 64 MiB, t = 3, p = 4, 16-byte random salt, 32-byte output (RFC 9106 second recommended option) |
+| Subkey derivation | HKDF-SHA256 |
+| Symmetric AEAD | XChaCha20-Poly1305 (192-bit random nonce) |
+| Sharing (public-key) | X25519 sealed box (`crypto_box::seal`, libsodium-compatible) |
+| Hashing | SHA-256 |
+| TOTP | RFC 6238 over HMAC-SHA1/256/512 |
+
+### 1.1 Key hierarchy
+
+```
+password ──NFC──▶ Argon2id(salt, params) ──▶ master_key (32 B)
+master_key ─HKDF "pity/v1/auth"──▶ auth_key   (sent at login; server stores SHA-256)
+master_key ─HKDF "pity/v1/kek"───▶ password_kek
+
+recovery_key (32 B random, shown once) ─HKDF "pity/v1/recovery-auth"─▶ recovery_auth
+recovery_key ─HKDF "pity/v1/recovery-kek"─▶ recovery_kek
+
+account_key (32 B random) wrapped twice:
+  wrapped_by_password = AEAD(password_kek, account_key, aad "pity/v1/account-key")
+  wrapped_by_recovery = AEAD(recovery_kek, account_key, aad "pity/v1/account-key")
+
+x25519 keypair: public key plaintext on server,
+  private key = AEAD(account_key, sk, aad "pity/v1/private-key")
+
+item_key (32 B random per item)
+  item.wrapped_key = AEAD(container_key, item_key, aad "pity/v1/item-key|" + item_id)
+  item.ciphertext  = AEAD(item_key, json(item), aad "pity/v1/item|" + item_id)
+  container_key = account_key for personal items, share_key for shared items
+
+share_key (32 B random per share), per member: sealed_box(member_public_key, share_key)
+```
+
+Changing the master password rewraps `account_key` only; items are untouched. Rotating the account key is a future feature.
+
+### 1.2 Envelope
+
+Every AEAD output is `0x01 ‖ nonce (24 B) ‖ ciphertext ‖ tag (16 B)`, base64 (standard, padded) on the wire. The leading byte is the format version; unknown versions are rejected.
+
+### 1.3 Recovery
+The recovery key is shown once at registration as 52 base32 characters in groups of four. To recover: the client derives `recovery_auth`, the server returns `wrapped_by_recovery` and a 10-minute recovery token, the client unwraps the account key and sets a new password. There is no server-side recovery.
+
+### 1.4 Prelogin and enumeration
+`prelogin(email)` returns the account's salt and KDF params. For an unknown email it returns a deterministic fake salt (`HMAC-SHA256(PRELOGIN_SECRET, email)[..16]`) with default params, so responses do not reveal whether an account exists.
+
+## 2. Data model
+
+### 2.1 Items (plaintext JSON, inside `item.ciphertext`)
+```json
+{ "type": "login", "name": "...", "notes": "...", "favorite": false,
+  "fields": [{"name": "...", "value": "...", "hidden": true}],
+  "login": {"username": "...", "password": "...", "uris": ["https://..."], "totp": "otpauth://..."} }
+```
+`type` is one of `login`, `password` (standalone passphrase), `card`, `identity`, `note`, `api_key`, each with its own sub-object. Unknown fields are preserved on round-trip so older clients do not drop data.
+
+### 2.2 D1 schema (server)
+- `accounts(id, email UNIQUE, kdf JSON, salt, auth_hash, recovery_auth_hash, wrapped_by_password, wrapped_by_recovery, public_key, wrapped_private_key, created_at)`
+- `sessions(token_hash PK, account_id, expires_at, kind)` (`kind`: `session` or `recovery`)
+- `items(id PK, owner_id, share_id NULL, rev, deleted, wrapped_key, ciphertext, updated_at)`
+- `shares(id PK, owner_id, created_at)`
+- `share_members(share_id, account_id, sealed_key, role, joined_rev)`
+- `counters(name PK, value)` (one global revision counter)
+- `login_attempts(email, window_start, count)`
+
+R2: `backups/<account_id>/<backup_id>` objects, already encrypted by the client.
+
+## 3. API (JSON over HTTPS, `Authorization: Bearer <token>`)
+
+| Method & path | Purpose |
+|---|---|
+| `POST /v1/prelogin` | `{email}` → `{kdf, salt}` |
+| `POST /v1/register` | Create account with all wrapped material |
+| `POST /v1/login` | `{email, auth_key}` → `{token, account bundle}` |
+| `POST /v1/logout` | Revoke current token |
+| `POST /v1/recover` | `{email, recovery_auth}` → `{recovery_token, wrapped_by_recovery}` |
+| `POST /v1/password` | Set new salt/kdf/auth/wrapped key (session or recovery token) |
+| `GET /v1/sync?since=N` | Changed items, all shares and memberships, new cursor |
+| `PUT /v1/items/:id` | `{base_rev, share_id?, wrapped_key, ciphertext}` → `{rev}`, `409` on conflict |
+| `DELETE /v1/items/:id` | `{base_rev}` → tombstone |
+| `GET /v1/users/key?email=` | `{account_id, public_key}` for sharing |
+| `POST /v1/shares` | Create share with members' sealed keys |
+| `PUT /v1/shares/:id/members/:account_id` | Add member / replace sealed key (rotation) |
+| `DELETE /v1/shares/:id/members/:account_id` | Remove member |
+| `PUT /v1/backups/:id`, `GET /v1/backups/:id`, `GET /v1/backups` | Encrypted backups in R2 |
+
+Errors: `{"error": "<code>"}` with no echo of input values. Request bodies are capped (1 MiB for items, 64 MiB for backups).
+
+## 4. Sync
+
+- A single global counter assigns `rev` on every write. Clients keep `cursor` (highest rev seen).
+- Pull: `GET /v1/sync?since=cursor` returns items the caller can see with `rev > since`, plus every item of a share the caller joined after `since`. Shares and memberships are returned in full each time; a share that disappears means the client was removed and purges it locally.
+- Push: optimistic concurrency. `PUT` carries `base_rev` (0 for new). If the server's rev differs, it answers `409` with the current item; the core merges by keeping both versions (the local one is saved as a copy named "… (conflict)"). No silent last-write-wins.
+- Deletes are tombstones so other devices learn about them.
+- The core's `sync` module is transport-agnostic: platforms provide the HTTP call, the core builds requests and applies responses.
+
+## 5. Sharing
+1. Owner fetches the recipient's public key, shows its fingerprint (first 16 bytes of SHA-256, hex in groups of 4) for optional out-of-band check, and pins it.
+2. Owner creates `share_key`, seals it to each member (including themself), and moves items into the share by rewrapping their `item_key` under `share_key`.
+3. Removing a member: owner creates a new `share_key`, rewraps every item key in the share, and replaces sealed keys for remaining members. Until rotation completes, the removed member could still decrypt ciphertext they already downloaded; that is unavoidable.
+
+## 6. Clients
+
+| Platform | Tech | Core binding |
+|---|---|---|
+| Android | Kotlin, Jetpack Compose, AutofillService, BiometricPrompt + Keystore | UniFFI (`core/ffi`) |
+| macOS, Windows | Tauri 2 (Rust backend, web UI) | Direct Rust dependency |
+| Browser extension | Manifest V3, TypeScript | WebAssembly (`core/wasm`, wasm-bindgen) |
+
+Local storage on every client: the last sync response (ciphertext) plus the wrapped account key. Unlock = derive keys from the password, or release the account key from the OS keystore after biometrics.
+
+## 7. Import, export, backups
+- Import parsers (core `import` module): Bitwarden JSON (unencrypted), Chrome CSV, Firefox CSV, 1Password CSV, LastPass CSV. Each maps to Pity items; unknown columns become custom fields.
+- Export: Bitwarden-compatible JSON (plaintext, with a warning) and Pity encrypted backup.
+- Encrypted backup format: JSON `{"format":"pity-backup","version":1,"kdf":{...},"salt":"...","data":"<envelope>"}` where `data` = AEAD(Argon2id(backup password), json(items), aad "pity/v1/backup"). Backups can be saved locally or uploaded to R2.
+
+## 8. Stack
+- Rust stable, RustCrypto crates (see section 1).
+- Backend: TypeScript Worker, D1, R2, tested with `@cloudflare/vitest-plugin` running in workerd.
+- CI: GitHub Actions running the root `Makefile` targets.
+
+## 9. Milestones
+1. Scaffold and CI.
+2. These docs.
+3. Core: crypto, vault, TOTP, sync logic, with test vectors.
+4. Backend: auth, sync, sharing, backups, with tests.
+5. Android app.
+6. Desktop (macOS, Windows).
+7. Browser extension.
+8. Import/export and encrypted backups.
+9. Security review pass and README.
