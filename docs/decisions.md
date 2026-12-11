@@ -32,3 +32,12 @@ Core pins the mature RustCrypto line (argon2 0.5, chacha20poly1305 0.10, crypto_
 
 ## D10. KDF downgrade floor
 Clients refuse server-supplied Argon2id params below m=19 MiB, t=2, p=1 (OWASP minimum) so a malicious server cannot make offline guessing cheap.
+
+## D11. Backend without a framework
+The Worker uses a 20-line regex router instead of Hono: the API is small and every dependency is attack surface.
+
+## D12. Account enumeration
+Prelogin and login do not reveal whether an email exists. Registration does (409 `email_taken`), and so does `GET /v1/users/key` for signed-in users, since sharing needs it. Accepted trade-off; revisit with email verification.
+
+## D13. Rate limiting in D1
+Failed logins and recovery attempts are limited to 10 per email per 15 minutes in a D1 table. This needs no extra binding. A Cloudflare rate-limiting rule on `/v1/login` per IP is recommended at deploy time as well.
