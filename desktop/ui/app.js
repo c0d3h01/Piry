@@ -4,7 +4,6 @@
 
 const invoke = window.__TAURI__.core.invoke;
 const app = document.getElementById("app");
-const AUTO_LOCK_MS = 5 * 60 * 1000;
 const FIELDS = {
   login: ["username", "password", "uris", "totp"],
   password: ["secret"],
@@ -49,7 +48,9 @@ async function call(cmd, args) {
   try {
     return await invoke(cmd, args);
   } catch (e) {
-    toast(String(e));
+    // Rust locks the vault on its own deadline; show the lock screen when it has.
+    if (String(e) === "locked") route();
+    else toast(String(e));
     throw e;
   }
 }
@@ -65,18 +66,27 @@ async function copy(label, value) {
   }, 30_000);
 }
 
+// Rust owns the auto-lock deadline and locks even if this timer never fires. The timer
+// only brings up the lock screen on time; activity is reported to Rust every 10 s at most.
+let autoLockMs = 5 * 60 * 1000;
 let idleTimer;
+let lastTouch = 0;
 function resetIdle() {
   clearTimeout(idleTimer);
   idleTimer = setTimeout(async () => {
     await invoke("lock");
     route();
-  }, AUTO_LOCK_MS);
+  }, autoLockMs);
+  if (Date.now() - lastTouch > 10_000) {
+    lastTouch = Date.now();
+    invoke("touch").catch(() => {});
+  }
 }
-["mousemove", "keydown"].forEach((e) => window.addEventListener(e, resetIdle));
+["mousemove", "keydown", "pointerdown"].forEach((e) => window.addEventListener(e, resetIdle));
 
 async function route() {
   const s = await invoke("status");
+  autoLockMs = s.autoLockSecs * 1000;
   if (s.damaged) return damagedView(s);
   if (!s.setUp) return welcomeView();
   if (!s.unlocked) return lockedView(s);
@@ -198,7 +208,7 @@ function settingsView(pane, s) {
       : h("div", {}, h("p", { text: "Off. Your vault is only on this computer." }),
         h("button", { onclick: () => syncForm(pane) }, "Turn on sync…")),
     h("h3", { text: "This computer" }),
-    confirmButton("Erase vault from this computer", s.syncOn ? "Erase local copy?" : "Erase forever? No copy exists elsewhere", async () => { await invoke("erase"); route(); }),
+    confirmButton("Erase vault from this computer", s.syncOn ? "Erase local copy?" : "Erase forever? No copy exists elsewhere", async () => { await call("erase"); route(); }),
   );
 }
 

@@ -33,7 +33,8 @@
 ### A3. Stolen or lost device (locked)
 - Local cache is the same ciphertext the server holds. Unlock needs the master password or biometrics.
 - Biometric unlock stores the account key wrapped by a hardware-backed OS key (Android Keystore with `setUserAuthenticationRequired`, macOS Keychain with biometry access control, Windows Hello / DPAPI). Strength equals the OS's.
-- Auto-lock after inactivity (default 5 min) and on screen lock clears keys from memory.
+- Auto-lock after inactivity (default 5 min) and on screen lock clears keys from memory. On desktop the deadline is enforced in Rust, so it holds even if the UI's timers stop (decisions.md D28).
+- Desktop files are readable only by the user on Unix (vault file 0600, folder 0700).
 
 ### A4. Malware on an unlocked device, or a compromised OS
 - **Out of scope.** It can read memory and keystrokes. We reduce exposure (zeroize keys on lock, clipboard auto-clear after 30 s, no secrets in logs) but cannot defend.

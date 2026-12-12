@@ -9,7 +9,8 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use piry_core::account::AccountBundle;
 use piry_core::client::{self, Client, Prelogin};
@@ -34,6 +35,9 @@ const LEGACY_CACHE: &str = "vault.json";
 pub const WRONG_PASSWORD: &str = "wrong password";
 pub const DAMAGED: &str = "the vault file is damaged";
 const UNSUPPORTED: &str = "this vault was saved by a newer version of Piry";
+
+/// Inactivity before the vault locks, enforced here whatever the UI does.
+pub const AUTO_LOCK: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Serialize)]
 struct Stored {
@@ -197,6 +201,8 @@ pub struct Vault {
     disk: Disk,
     pub client: Option<Client>,
     token: Option<String>,
+    /// When the vault locks unless there is activity first. Set while unlocked.
+    deadline: Option<Instant>,
 }
 
 const KEYCHAIN_SERVICE: &str = "app.piry.desktop";
@@ -267,6 +273,7 @@ impl Vault {
             disk: read_disk(dir),
             client: None,
             token: None,
+            deadline: None,
         }
     }
 
@@ -301,6 +308,7 @@ impl Vault {
             "canRecover": s.is_some_and(|s| s.header.wrapped_by_recovery.is_some()),
             "email": s.map(|s| s.email.as_str()).unwrap_or_default(),
             "server": s.map(|s| s.server.as_str()).unwrap_or_default(),
+            "autoLockSecs": AUTO_LOCK.as_secs(),
         })
     }
 
@@ -337,34 +345,13 @@ impl Vault {
     fn start(&mut self, stored: Stored, client: Client) -> Res<()> {
         self.ensure_new()?;
         self.disk = Disk::Ready(Box::new(stored));
-        self.client = Some(client);
+        self.set_client(client);
         let saved = self.save();
         if saved.is_err() {
             self.disk = Disk::Empty;
-            self.client = None;
+            self.lock();
         }
         saved
-    }
-
-    fn token(&mut self) -> Option<String> {
-        if self.token.is_none() && self.sync_on() {
-            let email = &self.stored().ok()?.email;
-            self.token = keychain(email).and_then(|e| e.get_password().ok());
-        }
-        self.token.clone()
-    }
-
-    fn store_token(&mut self, email: &str, login: &Value) -> Res<()> {
-        let token = login["token"]
-            .as_str()
-            .ok_or("bad server response")?
-            .to_string();
-        // shortcut: if the OS keychain is unavailable the token lives in memory only, so sync needs a fresh sign-in after restart.
-        if let Some(e) = keychain(email) {
-            let _ = e.set_password(&token);
-        }
-        self.token = Some(token);
-        Ok(())
     }
 
     /// First run: create the local vault. Returns the recovery key to show once.
@@ -386,7 +373,7 @@ impl Vault {
         let s = self.stored()?;
         let c = local::unlock(&s.header, password, s.cache.as_deref())
             .map_err(|e| unlock_err(e, WRONG_PASSWORD))?;
-        self.client = Some(c);
+        self.set_client(c);
         Ok(())
     }
 
@@ -405,19 +392,179 @@ impl Vault {
         )?;
         let header = local::change_password(&c, &s.header, new_password).map_err(core_err)?;
         self.stored_mut()?.header = header;
-        self.client = Some(c);
+        self.set_client(c);
         self.save()
+    }
+
+    fn set_client(&mut self, c: Client) {
+        self.client = Some(c);
+        self.touch(Instant::now());
+    }
+
+    pub fn lock(&mut self) {
+        self.client = None;
+        self.deadline = None;
+    }
+
+    /// User activity: push the auto-lock deadline back. Does nothing while locked.
+    pub fn touch(&mut self, now: Instant) {
+        if self.client.is_some() {
+            self.deadline = Some(now + AUTO_LOCK);
+        }
+    }
+
+    /// Lock if the auto-lock deadline has passed.
+    pub fn expire(&mut self, now: Instant) {
+        if self.deadline.is_some_and(|d| now >= d) {
+            self.lock();
+        }
+    }
+
+    pub fn client(&mut self) -> Res<&mut Client> {
+        self.client.as_mut().ok_or_else(|| "locked".to_string())
+    }
+
+    /// A separate copy of the unlocked client, for work done without the state lock.
+    pub fn client_copy(&self) -> Res<Client> {
+        let c = self.client.as_ref().ok_or("locked")?;
+        let bundle = &self.stored()?.header.bundle;
+        Client::open_with_account_key(&c.account_key_for_keystore(), bundle, Some(&c.cache()))
+            .map_err(core_err)
+    }
+
+    /// Take back a copy changed without the state lock. A vault locked in the
+    /// meantime stays locked; only its stored items change.
+    fn finish(&mut self, copy: Client) -> Res<()> {
+        self.stored_mut()?.cache = Some(copy.cache());
+        if self.client.is_some() {
+            self.client = Some(copy);
+        }
+        self.save()
+    }
+
+    fn remote(&self) -> Res<Remote> {
+        let s = self.stored()?;
+        Ok(Remote {
+            server: s.server.clone(),
+            email: s.email.clone(),
+            token: self.token.clone(),
+        })
+    }
+}
+
+/// What a call to the sync server needs: taken under the state lock, used without it.
+struct Remote {
+    server: String,
+    email: String,
+    token: Option<String>,
+}
+
+impl Remote {
+    /// The session token, read from the OS keychain the first time. Never called
+    /// under the state lock, because the keychain can stop and ask the user.
+    fn token(&mut self) -> Option<String> {
+        if self.token.is_none() && !self.server.is_empty() {
+            self.token = keychain(&self.email).and_then(|e| e.get_password().ok());
+        }
+        self.token.clone()
+    }
+
+    /// Best effort: end the server session and forget the token.
+    fn sign_out(mut self) {
+        if let Some(t) = self.token() {
+            let _ = http(&self.server, Some(&t), "POST", "/v1/logout", None);
+        }
+        if let Some(e) = keychain(&self.email) {
+            let _ = e.delete_credential();
+        }
+    }
+}
+
+fn store_token(email: &str, login: &Value) -> Res<String> {
+    let token = login["token"]
+        .as_str()
+        .ok_or("bad server response")?
+        .to_string();
+    // shortcut: if the OS keychain is unavailable the token lives in memory only, so sync needs a fresh sign-in after restart.
+    if let Some(e) = keychain(email) {
+        let _ = e.set_password(&token);
+    }
+    Ok(token)
+}
+
+/// The vault shared by the Tauri commands, behind two locks:
+/// - `vault` guards the state. It is held only for local work, never across a
+///   network call, so `lock` and the auto-lock deadline never wait on the network.
+/// - `writer` lets one change happen at a time. Network operations work on a copy
+///   of the client and hold it until they put the copy back, so an edit made in
+///   the meantime waits instead of being overwritten.
+///
+/// Take `writer` before `vault`, never the other way round.
+pub struct App {
+    vault: Mutex<Vault>,
+    writer: Mutex<()>,
+}
+
+impl App {
+    pub fn load(dir: &Path) -> App {
+        App {
+            vault: Mutex::new(Vault::load(dir)),
+            writer: Mutex::new(()),
+        }
+    }
+
+    /// Local work on the vault, after locking it if the auto-lock deadline passed.
+    pub fn with<T>(&self, f: impl FnOnce(&mut Vault) -> T) -> T {
+        let mut v = self.vault.lock().unwrap_or_else(|e| e.into_inner());
+        v.expire(Instant::now());
+        f(&mut v)
+    }
+
+    /// A change to the vault. Waits for a sync or other change in progress.
+    pub fn write<T>(&self, f: impl FnOnce(&mut Vault) -> Res<T>) -> Res<T> {
+        let _w = self.writer();
+        self.with(f)
+    }
+
+    fn writer(&self) -> MutexGuard<'_, ()> {
+        self.writer.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn sync(&self) -> Res<Vec<String>> {
+        let _w = self.writer();
+        let (mut remote, mut copy) = self.with(|v| -> Res<_> {
+            if !v.sync_on() {
+                return Err("sync is off".into());
+            }
+            Ok((v.remote()?, v.client_copy()?))
+        })?;
+        let token = remote.token().ok_or("signed out: turn sync on again")?;
+        let server = remote.server;
+        let mut call = |m: &str, p: &str, b: Option<&str>| http(&server, Some(&token), m, p, b);
+        let result = copy.sync(&mut call).map_err(|e| match e {
+            piry_core::client::SyncError::Transport(s) => s,
+            other => other.to_string(),
+        });
+        // Keep what the server accepted even if a later request failed, so the
+        // next sync does not send it again and turn it into a conflict copy.
+        self.with(|v| {
+            v.token = Some(token);
+            v.finish(copy)
+        })?;
+        result
     }
 
     /// Turn on sync by creating a sync account that holds this vault.
     /// Returns the new recovery key to show once (the old one stops working).
-    pub fn enable_sync_new(&mut self, server: &str, email: &str, password: &str) -> Res<String> {
-        if self.sync_on() {
-            return Err("sync is already on".into());
-        }
-        let header = self.stored()?.header.clone();
-        let c = self.client.as_ref().ok_or("locked")?;
-        let s = local::sync_signup(c, &header, email, password).map_err(|e| match e {
+    pub fn enable_sync_new(&self, server: &str, email: &str, password: &str) -> Res<String> {
+        let _w = self.writer();
+        let (header, mut copy) = self.with(|v| -> Res<_> {
+            if v.sync_on() {
+                return Err("sync is already on".into());
+            }
+            Ok((v.stored()?.header.clone(), v.client_copy()?))
+        })?;
+        let s = local::sync_signup(&copy, &header, email, password).map_err(|e| match e {
             piry_core::Error::Decrypt => "wrong master password".to_string(),
             other => other.to_string(),
         })?;
@@ -433,34 +580,34 @@ impl Vault {
                     .to_string(),
             ),
         )?)?;
-        self.store_token(&s.registration.email, &login)?;
-        self.client()?.detach_sync();
-        let stored = self.stored_mut()?;
-        stored.header = s.header;
-        stored.server = server.trim_end_matches('/').into();
-        stored.email = s.registration.email;
-        self.save()?;
+        let token = store_token(&s.registration.email, &login)?;
+        copy.detach_sync();
+        self.with(|v| {
+            let stored = v.stored_mut()?;
+            stored.header = s.header;
+            stored.server = server.trim_end_matches('/').into();
+            stored.email = s.registration.email.clone();
+            v.token = Some(token);
+            v.finish(copy)
+        })?;
         Ok(s.recovery_key)
     }
 
     /// Turn on sync by signing in to an existing account. On first run this is the
     /// whole setup; otherwise the unlocked local vault is merged into the account.
     /// Returns how many local items were copied in.
-    pub fn enable_sync_existing(
-        &mut self,
-        server: &str,
-        email: &str,
-        password: &str,
-    ) -> Res<usize> {
-        if self.sync_on() {
-            return Err("sync is already on".into());
-        }
-        match self.disk {
-            Disk::Empty => self.ensure_new()?,
-            Disk::Ready(_) if self.client.is_none() => return Err("locked".into()),
-            Disk::Ready(_) => {}
-            Disk::Damaged(d) => return Err(d.message().into()),
-        }
+    pub fn enable_sync_existing(&self, server: &str, email: &str, password: &str) -> Res<usize> {
+        let _w = self.writer();
+        let local = self.with(|v| -> Res<Option<Client>> {
+            if v.sync_on() {
+                return Err("sync is already on".into());
+            }
+            match v.disk {
+                Disk::Empty => v.ensure_new().map(|_| None),
+                Disk::Ready(_) => v.client_copy().map(Some),
+                Disk::Damaged(d) => Err(d.message().into()),
+            }
+        })?;
         let email = piry_core::account::normalize_email(email);
         let prelogin = ok_json(http(
             server,
@@ -481,93 +628,95 @@ impl Vault {
         let bundle: AccountBundle =
             serde_json::from_value(login["bundle"].clone()).map_err(|_| "bad server response")?;
         let mut c = Client::open(&keys.kek, &bundle, None).map_err(core_err)?;
-        let copied = match &self.client {
+        let copied = match &local {
             Some(old) => c.merge_local(old).map_err(core_err)?,
             None => 0,
         };
-        self.store_token(&email, &login)?;
+        let token = store_token(&email, &login)?;
         let stored = Stored {
             header: LocalHeader::from_login(&p, bundle),
             server: server.trim_end_matches('/').into(),
             email,
-            cache: None,
+            cache: Some(c.cache()),
         };
-        if matches!(self.disk, Disk::Empty) {
-            self.start(stored, c)?;
-        } else {
-            self.disk = Disk::Ready(Box::new(stored));
-            self.client = Some(c);
-            self.save()?;
-        }
+        self.with(|v| {
+            v.token = Some(token);
+            if local.is_none() {
+                return v.start(stored, c);
+            }
+            // The account key changed: replace the client rather than keep the
+            // old one, and leave the vault locked if it was locked meanwhile.
+            v.disk = Disk::Ready(Box::new(stored));
+            if v.client.is_some() {
+                v.client = Some(c);
+            }
+            v.save()
+        })?;
         Ok(copied)
     }
 
     /// Stop syncing. The vault and its items stay on this machine.
-    pub fn disable_sync(&mut self) -> Res<()> {
-        if let Some(t) = self.token() {
-            let _ = http(&self.stored()?.server, Some(&t), "POST", "/v1/logout", None);
-        }
-        let stored = self.stored_mut()?;
-        if let Some(e) = keychain(&stored.email) {
-            let _ = e.delete_credential();
-        }
-        stored.server.clear();
-        stored.email.clear();
-        self.token = None;
-        self.save()
-    }
-
-    pub fn lock(&mut self) {
-        self.client = None;
+    pub fn disable_sync(&self) -> Res<()> {
+        let _w = self.writer();
+        let remote = self.with(|v| -> Res<_> {
+            let remote = v.remote()?;
+            let stored = v.stored_mut()?;
+            stored.server.clear();
+            stored.email.clear();
+            v.token = None;
+            v.save()?;
+            Ok(remote)
+        })?;
+        remote.sign_out();
+        Ok(())
     }
 
     /// Delete the vault from this machine (and sign out of sync if it was on).
-    pub fn erase(&mut self) {
-        let _ = self.disable_sync();
-        for f in [VAULT_FILE, LEGACY_PREFS, LEGACY_CACHE] {
-            let _ = fs::remove_file(self.dir.join(f));
-        }
-        *self = Vault::load(&self.dir.clone());
-    }
-
-    pub fn client(&mut self) -> Res<&mut Client> {
-        self.client.as_mut().ok_or_else(|| "locked".to_string())
-    }
-
-    pub fn sync(&mut self) -> Res<Vec<String>> {
-        if !self.sync_on() {
-            return Err("sync is off".into());
-        }
-        let token = self.token().ok_or("signed out: turn sync on again")?;
-        let server = self.stored()?.server.clone();
-        let c = self.client()?;
-        let mut call = |m: &str, p: &str, b: Option<&str>| http(&server, Some(&token), m, p, b);
-        let warnings = c.sync(&mut call).map_err(|e| match e {
-            piry_core::client::SyncError::Transport(s) => s,
-            other => other.to_string(),
+    pub fn erase(&self) -> Res<()> {
+        let _w = self.writer();
+        let remote = self.with(|v| -> Res<_> {
+            let remote = v.remote()?;
+            for f in [VAULT_FILE, LEGACY_PREFS, LEGACY_CACHE] {
+                let _ = fs::remove_file(v.dir.join(f));
+            }
+            *v = Vault::load(&v.dir.clone());
+            Ok(remote)
         })?;
-        self.save()?;
-        Ok(warnings)
+        if !remote.server.is_empty() {
+            remote.sign_out();
+        }
+        Ok(())
     }
-}
 
-impl Vault {
-    pub fn upload_backup(&mut self, password: &str) -> Res<String> {
-        let token = self.token().ok_or("turn on sync to upload backups")?;
-        let data = self.client()?.create_backup(password).map_err(core_err)?;
+    /// Encrypt a backup and store it in R2 through the API.
+    pub fn upload_backup(&self, password: &str) -> Res<String> {
+        let (mut remote, copy) = self.with(|v| -> Res<_> {
+            if !v.sync_on() {
+                return Err("turn on sync to upload backups".into());
+            }
+            Ok((v.remote()?, v.client_copy()?))
+        })?;
+        let token = remote.token().ok_or("signed out: turn sync on again")?;
+        let data = copy.create_backup(password).map_err(core_err)?;
+        drop(copy);
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let id = format!("backup-{secs}");
         ok_json(http(
-            &self.stored()?.server,
+            &remote.server,
             Some(&token),
             "PUT",
             &format!("/v1/backups/{id}"),
             Some(&data),
         )?)?;
         Ok(id)
+    }
+
+    /// Lock if the deadline passed, even when no command arrives.
+    pub fn expire(&self) {
+        self.with(|_| ())
     }
 }
 
@@ -599,7 +748,6 @@ mod tests {
         let id = v.client().unwrap().upsert(None, None, &item).unwrap();
         v.save().unwrap();
         assert_eq!(v.status()["syncOn"], false);
-        assert_eq!(v.sync().unwrap_err(), "sync is off");
 
         let mut v2 = Vault::load(dir.path());
         assert_eq!(v2.status()["setUp"], true);
@@ -617,7 +765,9 @@ mod tests {
 
         let raw = fs::read_to_string(dir.path().join(VAULT_FILE)).unwrap();
         assert!(!raw.contains("Router") && !raw.contains("hunter2"));
-        v3.erase();
+        let app = App::load(dir.path());
+        assert_eq!(app.sync().unwrap_err(), "sync is off");
+        app.erase().unwrap();
         assert_eq!(Vault::load(dir.path()).status()["setUp"], false);
     }
 
@@ -823,5 +973,102 @@ mod tests {
         v.save().unwrap();
         assert_eq!(mode(&old), 0o700);
         assert_eq!(mode(&old.join(VAULT_FILE)), 0o600);
+    }
+
+    /// Point the vault at a server that accepts the connection and never answers,
+    /// start a sync, and return once the request is waiting on that server.
+    fn sync_against_a_hung_server(
+        app: &std::sync::Arc<App>,
+    ) -> (
+        std::thread::JoinHandle<Res<Vec<String>>>,
+        std::net::TcpStream,
+    ) {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = server.local_addr().unwrap().port();
+        app.with(|v| {
+            let s = v.stored_mut().unwrap();
+            s.server = format!("https://127.0.0.1:{port}");
+            s.email = "me@example.com".into();
+            v.token = Some("session".into());
+        });
+        let a = app.clone();
+        let syncing = std::thread::spawn(move || a.sync());
+        let (conn, _) = server.accept().unwrap();
+        (syncing, conn)
+    }
+
+    #[test]
+    fn lock_does_not_wait_for_a_slow_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = std::sync::Arc::new(App::load(dir.path()));
+        app.write(|v| v.create(PW)).unwrap();
+        let (syncing, conn) = sync_against_a_hung_server(&app);
+
+        let started = std::time::Instant::now();
+        app.with(|v| v.lock());
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(app.with(|v| v.status())["unlocked"], false);
+
+        drop(conn);
+        assert!(syncing.join().unwrap().is_err());
+        // The sync finishing does not unlock the vault again.
+        assert_eq!(app.with(|v| v.status())["unlocked"], false);
+    }
+
+    #[test]
+    fn an_edit_made_during_a_sync_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = std::sync::Arc::new(App::load(dir.path()));
+        app.write(|v| v.create(PW)).unwrap();
+        let (syncing, conn) = sync_against_a_hung_server(&app);
+
+        let a = app.clone();
+        let saving = std::thread::spawn(move || {
+            a.write(|v| {
+                let id = v
+                    .client()?
+                    .upsert(None, None, &note("Mail"))
+                    .map_err(core_err)?;
+                v.save()?;
+                Ok(id)
+            })
+        });
+        // Reading the vault does not wait for the sync either.
+        let started = std::time::Instant::now();
+        assert_eq!(app.with(|v| v.status())["unlocked"], true);
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        drop(conn);
+        assert!(syncing.join().unwrap().is_err());
+        let id = saving.join().unwrap().unwrap();
+        let mut again = Vault::load(dir.path());
+        again.unlock(PW).unwrap();
+        assert_eq!(again.client().unwrap().get(&id).unwrap().name, "Mail");
+    }
+
+    #[test]
+    fn auto_lock_is_enforced_without_the_ui() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::load(dir.path());
+        v.create(PW).unwrap();
+        let t0 = std::time::Instant::now();
+        v.expire(t0 + AUTO_LOCK + Duration::from_secs(1));
+        assert_eq!(v.status()["unlocked"], false, "unlocking starts the clock");
+
+        v.unlock(PW).unwrap();
+        let t0 = std::time::Instant::now();
+        v.touch(t0 + Duration::from_secs(60));
+        v.expire(t0 + AUTO_LOCK);
+        assert_eq!(
+            v.status()["unlocked"],
+            true,
+            "activity pushes the deadline back"
+        );
+        v.expire(t0 + Duration::from_secs(60) + AUTO_LOCK);
+        assert_eq!(v.status()["unlocked"], false);
+
+        v.touch(t0 + AUTO_LOCK * 3);
+        v.expire(t0 + AUTO_LOCK * 3);
+        assert_eq!(v.status()["unlocked"], false, "activity does not unlock");
     }
 }
