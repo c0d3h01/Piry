@@ -186,14 +186,22 @@ fn unlock_with(
         &unb64(&bundle.wrapped_private_key)?,
         AAD_PRIVATE_KEY,
     )?;
-    let public_key: [u8; 32] = unb64(&bundle.public_key)?
-        .try_into()
-        .map_err(|_| Error::Format)?;
+    let public_key = checked_public_key(&private_key, bundle)?;
     Ok(Unlocked {
         account_key,
         private_key,
         public_key,
     })
+}
+
+/// The server stores our public key in plaintext. Recompute it from the private key
+/// and refuse a mismatch, so a tampered bundle cannot make us seal shares to someone else.
+pub fn checked_public_key(private_key: &Key, bundle: &AccountBundle) -> Result<[u8; 32], Error> {
+    let public_key = crypto::public_from_secret(private_key);
+    if unb64(&bundle.public_key)? != public_key {
+        return Err(Error::Decrypt);
+    }
+    Ok(public_key)
 }
 
 /// Unlock with the password-derived KEK.
@@ -298,6 +306,16 @@ mod tests {
         let mut b = bundle(&reg);
         b.wrapped_by_password = change.wrapped_by_password;
         assert_eq!(unlock(&pk.kek, &b).unwrap().account_key, u.account_key);
+    }
+
+    #[test]
+    fn swapped_public_key_is_refused() {
+        let (reg, _, _) = register("a@b.c", "a long enough password", FAST).unwrap();
+        let pk = derive_password_keys("a long enough password", &unb64(&reg.salt).unwrap(), FAST)
+            .unwrap();
+        let mut b = bundle(&reg);
+        b.public_key = b64(&KeyPair::generate().public);
+        assert!(matches!(unlock(&pk.kek, &b), Err(Error::Decrypt)));
     }
 
     #[test]
