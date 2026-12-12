@@ -37,7 +37,7 @@ pub const DAMAGED: &str = "the vault file is damaged";
 const UNSUPPORTED: &str = "this vault was saved by a newer version of Piry";
 
 /// Inactivity before the vault locks, enforced here whatever the UI does.
-pub const AUTO_LOCK: Duration = Duration::from_secs(5 * 60);
+pub const AUTO_LOCK: Duration = Duration::from_secs(piry_core::schema::DEFAULTS.auto_lock_secs);
 
 #[derive(Serialize)]
 struct Stored {
