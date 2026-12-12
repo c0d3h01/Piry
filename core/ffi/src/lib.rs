@@ -5,12 +5,12 @@
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use piry_core::account::{AccountBundle, PasswordKeys};
+use piry_core::account::AccountBundle;
 use piry_core::client::{self, Client, Prelogin};
+use piry_core::flow::{self, FlowError, Response, Step};
 use piry_core::item::{Item, ItemKind};
 use piry_core::local::{self, LocalHeader};
 use piry_core::schema;
-use piry_core::sync::{RemoteItem, SyncResponse};
 
 uniffi::setup_scaffolding!();
 
@@ -18,6 +18,18 @@ uniffi::setup_scaffolding!();
 pub enum PiryError {
     #[error("{reason}")]
     Core { reason: String },
+    /// The server refused a request. `code` is its `{"error": ...}` value, if any.
+    #[error("server error {status}")]
+    Server { status: u16, code: Option<String> },
+}
+
+impl From<FlowError> for PiryError {
+    fn from(e: FlowError) -> Self {
+        match e {
+            FlowError::Server { status, code } => PiryError::Server { status, code },
+            FlowError::Core(e) => e.into(),
+        }
+    }
 }
 
 impl From<piry_core::Error> for PiryError {
@@ -66,57 +78,9 @@ impl From<client::Summary> for Summary {
 }
 
 #[derive(uniffi::Record)]
-pub struct PushOp {
-    pub id: String,
-    /// "PUT" or "DELETE" on `/v1/items/{id}`.
-    pub method: String,
-    pub body_json: String,
-}
-
-#[derive(uniffi::Record)]
-pub struct PullReport {
-    pub updated: u32,
-    pub removed: u32,
-    pub rollback_suspected: Vec<String>,
-}
-
-#[derive(uniffi::Record)]
 pub struct TotpCode {
     pub code: String,
     pub remaining: u64,
-}
-
-/// Keys derived from the password; the KEK stays inside Rust.
-#[derive(uniffi::Object)]
-pub struct LoginKeys(PasswordKeys);
-
-#[uniffi::export]
-impl LoginKeys {
-    /// Send this to `POST /v1/login` as `auth_key`.
-    pub fn auth_key(&self) -> String {
-        self.0.auth_key.to_b64()
-    }
-
-    /// Unlock with the bundle from the login response.
-    pub fn open(
-        &self,
-        bundle_json: String,
-        cache_json: Option<String>,
-    ) -> Result<Arc<PiryClient>, PiryError> {
-        let bundle: AccountBundle = parse(&bundle_json)?;
-        Ok(PiryClient::wrap(Client::open(
-            &self.0.kek,
-            &bundle,
-            cache_json.as_deref(),
-        )?))
-    }
-}
-
-/// `prelogin_json` is the `POST /v1/prelogin` response.
-#[uniffi::export]
-pub fn derive_login(password: String, prelogin_json: String) -> Result<Arc<LoginKeys>, PiryError> {
-    let p: Prelogin = parse(&prelogin_json)?;
-    Ok(Arc::new(LoginKeys(client::derive_login(&password, &p)?)))
 }
 
 #[uniffi::export]
@@ -190,17 +154,6 @@ pub fn header_from_login(prelogin_json: String, bundle_json: String) -> Result<S
     let p: Prelogin = parse(&prelogin_json)?;
     let b: AccountBundle = parse(&bundle_json)?;
     Ok(LocalHeader::from_login(&p, b).to_json())
-}
-
-/// Result of turning on sync with a new account.
-#[derive(uniffi::Record)]
-pub struct SyncSignup {
-    /// Body for `POST /v1/register`.
-    pub registration_json: String,
-    /// Store in place of the old header once the server accepted the registration.
-    pub header_json: String,
-    /// The new recovery key; show once. The old one stops working.
-    pub recovery_key: String,
 }
 
 /// How a field is entered and shown (core `schema::Input`).
@@ -363,46 +316,6 @@ impl PiryClient {
         Ok(self.lock().delete(&id)?)
     }
 
-    pub fn cursor(&self) -> i64 {
-        self.lock().cursor()
-    }
-
-    pub fn apply_pull(&self, sync_json: String) -> Result<PullReport, PiryError> {
-        let resp: SyncResponse = parse(&sync_json)?;
-        let r = self.lock().apply_pull(resp);
-        Ok(PullReport {
-            updated: r.updated as u32,
-            removed: r.removed as u32,
-            rollback_suspected: r.rollback_suspected,
-        })
-    }
-
-    pub fn push_ops(&self) -> Vec<PushOp> {
-        self.lock()
-            .push_ops()
-            .into_iter()
-            .map(|(id, op)| PushOp {
-                id,
-                method: if op.deleted { "DELETE" } else { "PUT" }.into(),
-                body_json: serde_json::to_string(&op).expect("PushOp serializes"),
-            })
-            .collect()
-    }
-
-    pub fn ack_push(&self, id: String, rev: i64) {
-        self.lock().ack_push(&id, rev)
-    }
-
-    /// `current_json` is the `current` field of a 409 response.
-    pub fn resolve_conflict(
-        &self,
-        id: String,
-        current_json: String,
-    ) -> Result<Option<String>, PiryError> {
-        let current: RemoteItem = parse(&current_json)?;
-        Ok(self.lock().resolve_conflict(&id, current)?)
-    }
-
     pub fn matching_logins(&self, page_url: String) -> Vec<Summary> {
         self.lock()
             .matching_logins(&page_url)
@@ -434,24 +347,6 @@ impl PiryClient {
         Ok(self.lock().restore_backup(&data, &password)? as u32)
     }
 
-    /// Turn on sync with a new account holding this vault. `password` must be the
-    /// current master password. Changes nothing: once the server accepted the
-    /// registration, store the new header and call `detach_sync`.
-    pub fn sync_signup(
-        &self,
-        header_json: String,
-        email: String,
-        password: String,
-    ) -> Result<SyncSignup, PiryError> {
-        let h = LocalHeader::from_json(&header_json)?;
-        let s = local::sync_signup(&self.lock(), &h, &email, &password)?;
-        Ok(SyncSignup {
-            registration_json: serde_json::to_string(&s.registration).expect("serializes"),
-            header_json: s.header.to_json(),
-            recovery_key: s.recovery_key,
-        })
-    }
-
     /// After signing in to a sync account: bring a local vault's items into this client.
     /// Returns how many items were copied (0 when it is the same account).
     pub fn merge_local(&self, local: Arc<PiryClient>) -> Result<u32, PiryError> {
@@ -459,11 +354,6 @@ impl PiryClient {
             return Ok(0);
         };
         Ok(this.merge_local(&local)? as u32)
-    }
-
-    /// Forget server state and mark every own item for upload (after a new sync signup).
-    pub fn detach_sync(&self) {
-        self.lock().detach_sync()
     }
 
     /// True when `other` holds the same account key.
@@ -487,13 +377,211 @@ impl PiryClient {
     }
 }
 
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A request a flow names. Send it to the server URL followed by `path`.
+#[derive(uniffi::Record)]
+pub struct HttpRequest {
+    pub method: String,
+    pub path: String,
+    /// JSON, sent with `Content-Type: application/json`.
+    pub body: Option<String>,
+}
+
+/// What a device stores to stay signed in to a sync account.
+#[derive(uniffi::Record)]
+pub struct SyncAccount {
+    /// Store in place of the old header.
+    pub header_json: String,
+    /// Normalized.
+    pub email: String,
+    /// Send as `Authorization: Bearer <token>`.
+    pub token: String,
+}
+
+impl From<flow::SyncAccount> for SyncAccount {
+    fn from(a: flow::SyncAccount) -> Self {
+        SyncAccount {
+            header_json: a.header.to_json(),
+            email: a.email,
+            token: a.token.as_str().into(),
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct SignedUp {
+    pub account: SyncAccount,
+    /// The new recovery key; show once. The old one stops working.
+    pub recovery_key: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct SignedIn {
+    pub account: SyncAccount,
+    /// The account's vault, without the local items. Bring those in with `merge_local`.
+    pub client: Arc<PiryClient>,
+}
+
+fn response(status: Option<u16>, body: &Option<String>) -> Option<Response<'_>> {
+    status.map(|status| Response {
+        status,
+        body: body.as_deref().unwrap_or(""),
+    })
+}
+
+/// The request a flow names next, or `None` once it is done, after `done` kept its result.
+fn step<T>(
+    next: Result<Step<T>, FlowError>,
+    done: impl FnOnce(T),
+) -> Result<Option<HttpRequest>, PiryError> {
+    match next? {
+        Step::Send(req) => Ok(Some(HttpRequest {
+            method: req.method.into(),
+            path: req.path,
+            body: req.body.map(|b| b.as_str().into()),
+        })),
+        Step::Done(out) => {
+            done(out);
+            Ok(None)
+        }
+    }
+}
+
+/// One sync round (design.md §4.1). Call `next(client, null, null)` to start, then
+/// `next(client, status, body)` with the answer to each request it returns, until it
+/// returns null.
+#[derive(uniffi::Object, Default)]
+pub struct SyncFlow(Mutex<(flow::SyncFlow, Vec<String>)>);
+
+#[uniffi::export]
+impl SyncFlow {
+    #[uniffi::constructor]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn next(
+        &self,
+        client: Arc<PiryClient>,
+        status: Option<u16>,
+        body: Option<String>,
+    ) -> Result<Option<HttpRequest>, PiryError> {
+        let (flow, warnings) = &mut *locked(&self.0);
+        let next = flow.next(&mut client.lock(), response(status, &body));
+        step(next, |w| *warnings = w)
+    }
+
+    /// Once done: ids whose revision went backwards (possible server rollback).
+    pub fn warnings(&self) -> Vec<String> {
+        locked(&self.0).1.clone()
+    }
+}
+
+/// Turn on sync with a new account holding this vault. Driven like [`SyncFlow`].
+#[derive(uniffi::Object)]
+pub struct SignUpFlow(Mutex<(flow::SignUpFlow, Option<SignedUp>)>);
+
+#[uniffi::export]
+impl SignUpFlow {
+    /// `password` must be the vault's master password (checked with Argon2id).
+    #[uniffi::constructor]
+    pub fn new(
+        client: Arc<PiryClient>,
+        header_json: String,
+        email: String,
+        password: String,
+    ) -> Result<Self, PiryError> {
+        let h = LocalHeader::from_json(&header_json)?;
+        let flow = flow::SignUpFlow::new(&client.lock(), &h, &email, &password)?;
+        Ok(SignUpFlow(Mutex::new((flow, None))))
+    }
+
+    pub fn next(
+        &self,
+        client: Arc<PiryClient>,
+        status: Option<u16>,
+        body: Option<String>,
+    ) -> Result<Option<HttpRequest>, PiryError> {
+        let (flow, done) = &mut *locked(&self.0);
+        let next = flow.next(&mut client.lock(), response(status, &body));
+        step(next, |up| {
+            *done = Some(SignedUp {
+                account: up.account.into(),
+                recovery_key: up.recovery_key,
+            })
+        })
+    }
+
+    /// Once done, the new account. Returns it once.
+    pub fn result(&self) -> Option<SignedUp> {
+        locked(&self.0).1.take()
+    }
+}
+
+/// Turn on sync by signing in to an existing account. Driven like [`SyncFlow`], without
+/// a client.
+#[derive(uniffi::Object)]
+pub struct SignInFlow(Mutex<(flow::SignInFlow, Option<SignedIn>)>);
+
+#[uniffi::export]
+impl SignInFlow {
+    #[uniffi::constructor]
+    pub fn new(email: String, password: String) -> Self {
+        SignInFlow(Mutex::new((flow::SignInFlow::new(&email, &password), None)))
+    }
+
+    pub fn next(
+        &self,
+        status: Option<u16>,
+        body: Option<String>,
+    ) -> Result<Option<HttpRequest>, PiryError> {
+        let (flow, done) = &mut *locked(&self.0);
+        step(flow.next(response(status, &body)), |signed| {
+            *done = Some(SignedIn {
+                account: signed.account.into(),
+                client: PiryClient::wrap(signed.client),
+            })
+        })
+    }
+
+    /// Once done, the account and its client. Returns them once.
+    pub fn result(&self) -> Option<SignedIn> {
+        locked(&self.0).1.take()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{json, Value};
+
+    const PW: &str = "a long enough password";
+
+    /// Run a flow, answering each request with `answer`. Returns the requests sent.
+    fn drive(
+        next: impl Fn(Option<u16>, Option<String>) -> Result<Option<HttpRequest>, PiryError>,
+        mut answer: impl FnMut(&HttpRequest) -> (u16, Value),
+    ) -> Result<Vec<HttpRequest>, PiryError> {
+        let mut sent = vec![];
+        let mut req = next(None, None)?;
+        while let Some(r) = req {
+            let (status, body) = answer(&r);
+            sent.push(r);
+            req = next(Some(status), Some(body.to_string()))?;
+        }
+        Ok(sent)
+    }
+
+    fn body(r: &HttpRequest) -> Value {
+        serde_json::from_str(r.body.as_deref().unwrap()).unwrap()
+    }
 
     #[test]
-    fn local_vault_then_sync_signup() {
-        let created = create_local_vault("a long enough password".into()).unwrap();
+    fn local_vault_then_turn_on_sync() {
+        let created = create_local_vault(PW.into()).unwrap();
         let id = created
             .client
             .upsert_json(None, None, r#"{"type":"note","name":"N"}"#.into())
@@ -507,16 +595,38 @@ mod tests {
         .unwrap();
         assert!(c2.same_account(created.client.clone()));
         assert!(c2.get_json(id).unwrap().contains("\"N\""));
-        let s = c2
-            .sync_signup(
-                created.header_json,
-                "a@b.c".into(),
-                "a long enough password".into(),
-            )
-            .unwrap();
-        assert!(s.registration_json.contains("\"a@b.c\""));
-        c2.detach_sync();
-        assert_eq!(c2.push_ops().len(), 1);
+
+        // A new account: register, log in, then the next round uploads the item.
+        let up =
+            SignUpFlow::new(c2.clone(), created.header_json, " A@b.c".into(), PW.into()).unwrap();
+        let sent = drive(
+            |s, b| up.next(c2.clone(), s, b),
+            |r| match r.path.as_str() {
+                "/v1/register" => (201, json!({"account_id": "a"})),
+                _ => (200, json!({"token": "t"})),
+            },
+        )
+        .unwrap();
+        assert_eq!(body(&sent[0])["email"], "a@b.c");
+        assert_eq!(body(&sent[1])["auth_key"], body(&sent[0])["auth_key"]);
+        let up = up.result().unwrap();
+        assert_eq!(
+            (up.account.email.as_str(), up.account.token.as_str()),
+            ("a@b.c", "t")
+        );
+
+        let round = SyncFlow::new();
+        let sent = drive(
+            |s, b| round.next(c2.clone(), s, b),
+            |r| match r.method.as_str() {
+                "GET" => (200, json!({"cursor": 0, "items": [], "shares": []})),
+                _ => (200, json!({"rev": 1})),
+            },
+        )
+        .unwrap();
+        let sent: Vec<_> = sent.iter().map(|r| r.method.as_str()).collect();
+        assert_eq!(sent, ["GET", "PUT", "GET"]);
+        assert!(round.warnings().is_empty());
     }
 
     #[test]
@@ -556,35 +666,53 @@ mod tests {
     #[test]
     fn json_surface_roundtrip() {
         // Production KDF params make this the slowest test; it proves the FFI uses them.
-        let r = create_local_vault("a long enough password".into()).unwrap();
+        let r = create_local_vault(PW.into()).unwrap();
         let id = r.client.upsert_json(None, None, r#"{"type":"login","name":"X","login":{"username":"u","password":"p","uris":["https://x.com"]}}"#.into()).unwrap();
         assert_eq!(r.client.summaries()[0].kind, "login");
         assert_eq!(r.client.matching_logins("https://x.com/a".into()).len(), 1);
-        let ops = r.client.push_ops();
-        assert_eq!(ops[0].method, "PUT");
-        r.client.ack_push(id.clone(), 1);
 
-        let s = r
-            .client
-            .sync_signup(
-                r.header_json.clone(),
-                "a@b.c".into(),
-                "a long enough password".into(),
-            )
-            .unwrap();
-        let reg: serde_json::Value = serde_json::from_str(&s.registration_json).unwrap();
-        assert_eq!(reg["kdf"], serde_json::json!({"m": 65536, "t": 3, "p": 4}));
-        let prelogin = serde_json::json!({"kdf": reg["kdf"], "salt": reg["salt"]}).to_string();
-        let keys = derive_login("a long enough password".into(), prelogin).unwrap();
-        assert_eq!(keys.auth_key(), reg["auth_key"].as_str().unwrap());
-        let bundle = serde_json::json!({
+        let up = SignUpFlow::new(
+            r.client.clone(),
+            r.header_json.clone(),
+            "a@b.c".into(),
+            PW.into(),
+        )
+        .unwrap();
+        let reg = body(&up.next(r.client.clone(), None, None).unwrap().unwrap());
+        assert_eq!(reg["kdf"], json!({"m": 65536, "t": 3, "p": 4}));
+
+        // Sign in as another device would, with the registered keys.
+        let bundle = json!({
             "wrapped_by_password": reg["wrapped_by_password"],
             "public_key": reg["public_key"],
             "wrapped_private_key": reg["wrapped_private_key"],
-        })
-        .to_string();
-        let c2 = keys.open(bundle, Some(r.client.cache_json())).unwrap();
-        assert!(c2.get_json(id).unwrap().contains("\"username\":\"u\""));
+        });
+        let server = |pw: &str| {
+            let f = SignInFlow::new("a@b.c".into(), pw.into());
+            let sent = drive(
+                |s, b| f.next(s, b),
+                |r| match r.path.as_str() {
+                    "/v1/prelogin" => (200, json!({"kdf": reg["kdf"], "salt": reg["salt"]})),
+                    _ if body(r)["auth_key"] == reg["auth_key"] => {
+                        (200, json!({"token": "t", "bundle": bundle}))
+                    }
+                    _ => (401, json!({"error": "bad_credentials"})),
+                },
+            );
+            sent.map(|_| f.result().unwrap())
+        };
+        let signed = server(PW).unwrap();
+        assert_eq!(signed.client.merge_local(r.client.clone()).unwrap(), 0);
+        assert!(signed
+            .client
+            .get_json(id)
+            .unwrap()
+            .contains("\"username\":\"u\""));
+        assert!(matches!(
+            server("the wrong password"),
+            Err(PiryError::Server { status: 401, code: Some(c) }) if c == "bad_credentials"
+        ));
+        let c2 = signed.client;
         assert!(matches!(
             c2.upsert_json(None, None, "nope".into()),
             Err(PiryError::Core { .. })

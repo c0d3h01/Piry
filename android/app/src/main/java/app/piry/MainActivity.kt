@@ -109,8 +109,8 @@ class MainActivity : FragmentActivity() {
     /** Run blocking work off the main thread and show a short error on failure (never secret values). */
     private suspend fun <T> work(block: () -> T): T? = try {
         withContext(Dispatchers.IO) { block() }
-    } catch (e: Api.HttpException) {
-        toast(e.code.ifEmpty { "Server error ${e.status}" }); null
+    } catch (e: uniffi.piry_ffi.PiryException.Server) {
+        toast(e.code ?: "Server error ${e.status}"); null
     } catch (e: uniffi.piry_ffi.PiryException) {
         toast(e.message ?: "Error"); null
     } catch (e: java.io.IOException) {
