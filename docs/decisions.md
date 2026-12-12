@@ -88,3 +88,10 @@ Harshal's ask: no login at startup; secrets are stored on the device by default.
 - The recovery key resets the password offline only while sync is off. With sync on, a password change must go through the server so other devices keep working; that flow has no UI yet.
 - The extension has no recovery-key reset screen yet (Android and desktop do). Biometric unlock stays Android-only (D18).
 - Installs that were already signed in keep working: their stored prelogin params and bundle are turned into a local header on first launch.
+
+## D27. Desktop keeps the whole vault in one file and never overwrites one it cannot read
+The desktop app stored the header in `prefs.json` and the items in `vault.json`, written one after the other. A crash between the two writes could pair a new header with items encrypted under the old account key, which loses those items for good after signing in to an existing account. A `prefs.json` that failed to parse was treated as a new install, so the next "Create vault" overwrote the real one.
+- Everything now lives in `local-vault.json` (header, sync server and email, item cache), written to a temporary file, flushed, renamed over the old file, and the folder flushed. The file is mode 0600 and the folder 0700 on Unix.
+- The v0.1 files are still read. The first save writes the new file and then deletes them. If a crash leaves both, the new file wins.
+- A file that cannot be read, a header that fails `LocalHeader::from_json`, or items without a header put the app in a "damaged" state (or "unsupported" for a newer header version). The app shows the data folder and writes nothing there. `create` refuses whenever any vault file exists. There is no in-app "start over" button yet. The user moves the files away by hand.
+- Reverse: read `local-vault.json` and write the two files again. Nothing in the format depends on desktop alone; the header and cache are the same JSON the core already produces.

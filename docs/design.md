@@ -126,7 +126,7 @@ Errors: `{"error": "<code>"}` with no echo of input values. Request bodies are c
 | macOS, Windows | Tauri 2 (Rust backend, web UI) | Direct Rust dependency |
 | Browser extension | Manifest V3, TypeScript | WebAssembly (`core/wasm`, wasm-bindgen) |
 
-Every client starts with a local vault (§1.3.1) and works fully offline; sync is turned on from Settings. Local storage: the vault header (wrapped keys, salt, KDF params) plus the item cache (ciphertext), and when sync is on, the session token. Unlock = derive keys from the password with the header, or release the account key from the OS keystore after biometrics (Android).
+Every client starts with a local vault (§1.3.1) and works fully offline; sync is turned on from Settings. Local storage: the vault header (wrapped keys, salt, KDF params) plus the item cache (ciphertext), and when sync is on, the session token. The desktop app keeps the header, the sync settings and the cache in one file, `local-vault.json`, replaced atomically (temporary file, fsync, rename, folder fsync) with mode 0600 in a 0700 folder, so the header and the items it unlocks always change together (decisions.md D27). Unlock = derive keys from the password with the header, or release the account key from the OS keystore after biometrics (Android).
 
 ## 7. Import, export, backups
 - Import parsers (core `import` module): Bitwarden JSON (unencrypted), Chrome CSV, Firefox CSV, 1Password CSV, LastPass CSV. Each maps to Piry items; unknown columns become custom fields.

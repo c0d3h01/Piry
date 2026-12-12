@@ -77,10 +77,19 @@ function resetIdle() {
 
 async function route() {
   const s = await invoke("status");
+  if (s.damaged) return damagedView(s);
   if (!s.setUp) return welcomeView();
   if (!s.unlocked) return lockedView(s);
   resetIdle();
   return vaultView(s);
+}
+
+// Piry never writes over files it cannot read, so the user decides what happens to them.
+function damagedView(s) {
+  app.replaceChildren(h("div", { class: "center" },
+    h("h2", { text: "Piry cannot open this vault" }),
+    h("p", { text: s.damaged === "unsupported" ? "It was saved by a newer version of Piry. Update Piry to open it." : "The vault file is damaged or incomplete." }),
+    h("p", { text: `Nothing in ${s.dataDir} has been changed. Restore the files from a backup, or move them elsewhere to start a new vault.` })));
 }
 
 // First run: the vault lives on this computer. Sync is optional and can be turned on later.
