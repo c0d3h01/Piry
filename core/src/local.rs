@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::account::{self, AccountBundle, Registration, Unlocked};
 use crate::client::{Client, Prelogin};
-use crate::crypto::{self, b64, unb64, KdfParams, Key, KeyPair};
+use crate::crypto::{self, b64, unb64, KdfParams};
 use crate::Error;
 
 pub const HEADER_VERSION: u32 = 1;
@@ -74,37 +74,17 @@ fn create_with(password: &str, kdf: KdfParams) -> Result<(Client, LocalHeader, S
     account::check_password(password)?;
     let salt = crypto::random_bytes::<16>();
     let pk = account::derive_password_keys(password, &salt, kdf)?;
-    let account_key = Key::random();
-    let pair = KeyPair::generate();
-    let (recovery_key, _recovery_auth, wrapped_by_recovery) = account::new_recovery(&account_key);
+    let keys = Unlocked::generate();
+    let (recovery_key, _recovery_auth, wrapped_by_recovery) =
+        account::new_recovery(&keys.account_key);
     let header = LocalHeader {
         version: HEADER_VERSION,
         kdf,
         salt: b64(&salt),
-        bundle: AccountBundle {
-            wrapped_by_password: b64(&crypto::wrap_key(
-                &pk.kek,
-                &account_key,
-                account::AAD_ACCOUNT_KEY,
-            )),
-            public_key: b64(&pair.public),
-            wrapped_private_key: b64(&crypto::wrap_key(
-                &account_key,
-                &pair.secret,
-                account::AAD_PRIVATE_KEY,
-            )),
-        },
+        bundle: keys.bundle(&pk.kek),
         wrapped_by_recovery: Some(wrapped_by_recovery),
     };
-    let client = Client::from_keys(
-        Unlocked {
-            account_key,
-            private_key: pair.secret.clone(),
-            public_key: pair.public,
-        },
-        None,
-    )?;
-    Ok((client, header, recovery_key))
+    Ok((Client::from_keys(keys, None)?, header, recovery_key))
 }
 
 /// Unlock with the master password. Refuses KDF parameters below the minimum, so an
@@ -162,11 +142,7 @@ fn change_password_with(
     new_password: &str,
     kdf: KdfParams,
 ) -> Result<LocalHeader, Error> {
-    let change = account::change_password(
-        &Key::from_slice(&client.account_key_for_keystore())?,
-        new_password,
-        kdf,
-    )?;
+    let change = account::change_password(client.account_key(), new_password, kdf)?;
     let mut out = header.clone();
     out.kdf = change.kdf;
     out.salt = change.salt;
@@ -194,8 +170,8 @@ pub fn sync_signup(
     if !check.same_account(client) {
         return Err(Error::Decrypt);
     }
-    let account_key = Key::from_slice(&client.account_key_for_keystore())?;
-    let (recovery_key, recovery_auth, wrapped_by_recovery) = account::new_recovery(&account_key);
+    let (recovery_key, recovery_auth, wrapped_by_recovery) =
+        account::new_recovery(client.account_key());
     let registration = Registration {
         email: account::normalize_email(email),
         kdf: header.kdf,

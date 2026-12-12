@@ -65,19 +65,8 @@ impl Client {
         bundle: &AccountBundle,
         cache: Option<&str>,
     ) -> Result<Client, Error> {
-        let account_key = Key::from_slice(account_key)?;
-        let private_key = crate::crypto::unwrap_key(
-            &account_key,
-            &crate::crypto::unb64(&bundle.wrapped_private_key)?,
-            b"piry/v1/private-key",
-        )?;
-        let public_key = account::checked_public_key(&private_key, bundle)?;
         Self::from_keys(
-            Unlocked {
-                account_key,
-                private_key,
-                public_key,
-            },
+            Unlocked::open(Key::from_slice(account_key)?, bundle)?,
             cache,
         )
     }
@@ -88,6 +77,10 @@ impl Client {
             _ => Vault::default(),
         };
         Ok(Client { keys, vault })
+    }
+
+    pub(crate) fn account_key(&self) -> &Key {
+        &self.keys.account_key
     }
 
     /// Raw account key, only for wrapping with a hardware-backed OS key. Zeroized on drop.
@@ -423,14 +416,8 @@ mod tests {
     #[test]
     fn sync_driver_against_fake_http() {
         use std::collections::BTreeMap;
-        let (_, _, keys) = account::register(
-            "a@b.c",
-            "a long enough password",
-            KdfParams { m: 64, t: 1, p: 1 },
-        )
-        .unwrap();
         let mut c = Client {
-            keys,
+            keys: Unlocked::generate(),
             vault: Vault::default(),
         };
         let id = c
@@ -464,14 +451,8 @@ mod tests {
 
     #[test]
     fn card_subtitle_counts_characters_not_bytes() {
-        let (_, _, keys) = account::register(
-            "a@b.c",
-            "a long enough password",
-            KdfParams { m: 64, t: 1, p: 1 },
-        )
-        .unwrap();
         let mut c = Client {
-            keys,
+            keys: Unlocked::generate(),
             vault: Vault::default(),
         };
         let card = |number: &str| {
@@ -496,13 +477,8 @@ mod tests {
 
     #[test]
     fn biometric_reopen_and_matching() {
-        // Fast KDF via the lower-level API.
-        let (reg, _, keys) = account::register(
-            "a@b.c",
-            "a long enough password",
-            KdfParams { m: 64, t: 1, p: 1 },
-        )
-        .unwrap();
+        let keys = Unlocked::generate();
+        let bundle = keys.bundle(&Key::random());
         let mut c = Client {
             keys,
             vault: Vault::default(),
@@ -514,11 +490,6 @@ mod tests {
                 &Item::login("GitHub", "octo", "pw-pw-pw-pw", "https://github.com"),
             )
             .unwrap();
-        let bundle = AccountBundle {
-            wrapped_by_password: reg.wrapped_by_password,
-            public_key: reg.public_key,
-            wrapped_private_key: reg.wrapped_private_key,
-        };
         let c2 =
             Client::open_with_account_key(&c.account_key_for_keystore(), &bundle, Some(&c.cache()))
                 .unwrap();

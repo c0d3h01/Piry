@@ -394,18 +394,10 @@ pub fn new_share_key(member_public_keys: &[[u8; 32]]) -> Result<(Key, Vec<String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::account;
-    use crate::crypto::KdfParams;
     use crate::item::ItemKind;
 
     fn keys() -> Unlocked {
-        let (_, _, u) = account::register(
-            "a@b.c",
-            "a long enough password",
-            KdfParams { m: 64, t: 1, p: 1 },
-        )
-        .unwrap();
-        u
+        Unlocked::generate()
     }
 
     /// A tiny in-memory server that implements the same rules as the backend.
