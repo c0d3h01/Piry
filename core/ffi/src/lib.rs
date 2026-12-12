@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use piry_core::account::{AccountBundle, PasswordKeys};
 use piry_core::client::{self, Client, Prelogin};
 use piry_core::item::Item;
+use piry_core::local::{self, LocalHeader};
 use piry_core::sync::{RemoteItem, SyncResponse};
 
 uniffi::setup_scaffolding!();
@@ -167,6 +168,75 @@ pub fn open_with_recovery(
     )?))
 }
 
+/// A vault created on this device. Store `header_json`; show `recovery_key` once.
+#[derive(uniffi::Record)]
+pub struct LocalCreated {
+    pub client: Arc<PiryClient>,
+    pub header_json: String,
+    pub recovery_key: String,
+}
+
+/// Create a local vault. No server or account is involved.
+#[uniffi::export]
+pub fn create_local_vault(password: String) -> Result<LocalCreated, PiryError> {
+    let (c, header, recovery_key) = local::create(&password)?;
+    Ok(LocalCreated {
+        client: PiryClient::wrap(c),
+        header_json: header.to_json(),
+        recovery_key,
+    })
+}
+
+/// Offline unlock with the master password.
+#[uniffi::export]
+pub fn unlock_local(
+    header_json: String,
+    password: String,
+    cache_json: Option<String>,
+) -> Result<Arc<PiryClient>, PiryError> {
+    let h = LocalHeader::from_json(&header_json)?;
+    Ok(PiryClient::wrap(local::unlock(
+        &h,
+        &password,
+        cache_json.as_deref(),
+    )?))
+}
+
+/// Offline unlock with the recovery key; follow with `local_change_password`.
+#[uniffi::export]
+pub fn unlock_local_with_recovery(
+    header_json: String,
+    recovery_key: String,
+    cache_json: Option<String>,
+) -> Result<Arc<PiryClient>, PiryError> {
+    let h = LocalHeader::from_json(&header_json)?;
+    Ok(PiryClient::wrap(local::unlock_with_recovery(
+        &h,
+        &recovery_key,
+        cache_json.as_deref(),
+    )?))
+}
+
+/// Header for a device that signed in to an existing sync account.
+/// `prelogin_json` is the prelogin response, `bundle_json` the login response's `bundle`.
+#[uniffi::export]
+pub fn header_from_login(prelogin_json: String, bundle_json: String) -> Result<String, PiryError> {
+    let p: Prelogin = parse(&prelogin_json)?;
+    let b: AccountBundle = parse(&bundle_json)?;
+    Ok(LocalHeader::from_login(&p, b).to_json())
+}
+
+/// Result of turning on sync with a new account.
+#[derive(uniffi::Record)]
+pub struct SyncSignup {
+    /// Body for `POST /v1/register`.
+    pub registration_json: String,
+    /// Store in place of the old header once the server accepted the registration.
+    pub header_json: String,
+    /// The new recovery key; show once. The old one stops working.
+    pub recovery_key: String,
+}
+
 #[uniffi::export]
 pub fn totp(uri: String, unix_secs: u64) -> Result<TotpCode, PiryError> {
     let t = piry_core::totp::Totp::parse(&uri)?;
@@ -317,6 +387,54 @@ impl PiryClient {
         Ok(self.lock().restore_backup(&data, &password)? as u32)
     }
 
+    /// Turn on sync with a new account holding this vault. `password` must be the
+    /// current master password. Changes nothing: once the server accepted the
+    /// registration, store the new header and call `detach_sync`.
+    pub fn sync_signup(
+        &self,
+        header_json: String,
+        email: String,
+        password: String,
+    ) -> Result<SyncSignup, PiryError> {
+        let h = LocalHeader::from_json(&header_json)?;
+        let s = local::sync_signup(&self.lock(), &h, &email, &password)?;
+        Ok(SyncSignup {
+            registration_json: serde_json::to_string(&s.registration).expect("serializes"),
+            header_json: s.header.to_json(),
+            recovery_key: s.recovery_key,
+        })
+    }
+
+    /// After signing in to a sync account: bring a local vault's items into this client.
+    /// Returns how many items were copied (0 when it is the same account).
+    pub fn merge_local(&self, local: Arc<PiryClient>) -> Result<u32, PiryError> {
+        if std::ptr::eq(self, local.as_ref()) {
+            return Ok(0);
+        }
+        let other = local.lock();
+        Ok(self.lock().merge_local(&other)? as u32)
+    }
+
+    /// Forget server state and mark every own item for upload (after a new sync signup).
+    pub fn detach_sync(&self) {
+        self.lock().detach_sync()
+    }
+
+    /// True when `other` holds the same account key.
+    pub fn same_account(&self, other: Arc<PiryClient>) -> bool {
+        std::ptr::eq(self, other.as_ref()) || self.lock().same_account(&other.lock())
+    }
+
+    /// New header with the account key rewrapped under `new_password` (local-only vaults).
+    pub fn local_change_password(
+        &self,
+        header_json: String,
+        new_password: String,
+    ) -> Result<String, PiryError> {
+        let h = LocalHeader::from_json(&header_json)?;
+        Ok(local::change_password(&self.lock(), &h, &new_password)?.to_json())
+    }
+
     pub fn own_fingerprint(&self) -> String {
         piry_core::crypto::fingerprint(&self.lock().public_key())
     }
@@ -325,6 +443,34 @@ impl PiryClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_vault_then_sync_signup() {
+        let created = create_local_vault("a long enough password".into()).unwrap();
+        let id = created
+            .client
+            .upsert_json(None, None, r#"{"type":"note","name":"N"}"#.into())
+            .unwrap();
+        let cache = created.client.cache_json();
+        let c2 = unlock_local(
+            created.header_json.clone(),
+            "a long enough password".into(),
+            Some(cache),
+        )
+        .unwrap();
+        assert!(c2.same_account(created.client.clone()));
+        assert!(c2.get_json(id).unwrap().contains("\"N\""));
+        let s = c2
+            .sync_signup(
+                created.header_json,
+                "a@b.c".into(),
+                "a long enough password".into(),
+            )
+            .unwrap();
+        assert!(s.registration_json.contains("\"a@b.c\""));
+        c2.detach_sync();
+        assert_eq!(c2.push_ops().len(), 1);
+    }
 
     #[test]
     fn json_surface_roundtrip() {

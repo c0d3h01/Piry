@@ -5,6 +5,7 @@
 use piry_core::account::{AccountBundle, PasswordKeys};
 use piry_core::client::{self, Client, Prelogin};
 use piry_core::item::Item;
+use piry_core::local::{self, LocalHeader};
 use piry_core::sync::{RemoteItem, SyncResponse};
 use wasm_bindgen::prelude::*;
 
@@ -95,6 +96,62 @@ pub fn open_with_account_key(
     Ok(WasmClient(
         Client::open_with_account_key(&key, &bundle, cache_json.as_deref()).map_err(err)?,
     ))
+}
+
+/// A vault created on this device: store `header`, show `recoveryKey` once, `takeClient`.
+#[wasm_bindgen]
+pub struct LocalCreated {
+    client: Option<Client>,
+    header: String,
+    recovery_key: String,
+}
+
+#[wasm_bindgen]
+impl LocalCreated {
+    #[wasm_bindgen(getter)]
+    pub fn header(&self) -> String {
+        self.header.clone()
+    }
+    #[wasm_bindgen(getter, js_name = recoveryKey)]
+    pub fn recovery_key(&self) -> String {
+        self.recovery_key.clone()
+    }
+    #[wasm_bindgen(js_name = takeClient)]
+    pub fn take_client(&mut self) -> Option<WasmClient> {
+        self.client.take().map(WasmClient)
+    }
+}
+
+/// Create a local vault. No server or account is involved.
+#[wasm_bindgen(js_name = createLocalVault)]
+pub fn create_local_vault(password: &str) -> Result<LocalCreated, JsError> {
+    let (c, header, recovery_key) = local::create(password).map_err(err)?;
+    Ok(LocalCreated {
+        client: Some(c),
+        header: header.to_json(),
+        recovery_key,
+    })
+}
+
+/// Offline unlock with the master password.
+#[wasm_bindgen(js_name = unlockLocal)]
+pub fn unlock_local(
+    header_json: &str,
+    password: &str,
+    cache_json: Option<String>,
+) -> Result<WasmClient, JsError> {
+    let h = LocalHeader::from_json(header_json).map_err(err)?;
+    Ok(WasmClient(
+        local::unlock(&h, password, cache_json.as_deref()).map_err(err)?,
+    ))
+}
+
+/// Header for a device that signed in to an existing sync account.
+#[wasm_bindgen(js_name = headerFromLogin)]
+pub fn header_from_login(prelogin_json: &str, bundle_json: &str) -> Result<String, JsError> {
+    let p: Prelogin = parse(prelogin_json)?;
+    let b: AccountBundle = parse(bundle_json)?;
+    Ok(LocalHeader::from_login(&p, b).to_json())
 }
 
 #[wasm_bindgen]
@@ -206,6 +263,38 @@ impl WasmClient {
     #[wasm_bindgen(js_name = restoreBackup)]
     pub fn restore_backup(&mut self, data: &str, password: &str) -> Result<u32, JsError> {
         Ok(self.0.restore_backup(data, password).map_err(err)? as u32)
+    }
+
+    /// Turn on sync with a new account holding this vault. `password` must be the
+    /// current master password. Returns `{registration, header, recoveryKey}` as JSON.
+    /// Changes nothing: once the server accepted it, store the header and call `detachSync`.
+    #[wasm_bindgen(js_name = syncSignup)]
+    pub fn sync_signup(
+        &self,
+        header_json: &str,
+        email: &str,
+        password: &str,
+    ) -> Result<String, JsError> {
+        let h = LocalHeader::from_json(header_json).map_err(err)?;
+        let s = local::sync_signup(&self.0, &h, email, password).map_err(err)?;
+        Ok(serde_json::json!({
+            "registration": to_json(&s.registration),
+            "header": s.header.to_json(),
+            "recoveryKey": s.recovery_key,
+        })
+        .to_string())
+    }
+
+    /// Forget server state and mark every own item for upload (after a new sync signup).
+    #[wasm_bindgen(js_name = detachSync)]
+    pub fn detach_sync(&mut self) {
+        self.0.detach_sync()
+    }
+
+    /// After signing in to a sync account: bring a local vault's items into this client.
+    #[wasm_bindgen(js_name = mergeLocal)]
+    pub fn merge_local(&mut self, local: &WasmClient) -> Result<u32, JsError> {
+        Ok(self.0.merge_local(&local.0).map_err(err)? as u32)
     }
 
     /// Matching logins for a page URL, as summary JSON.
