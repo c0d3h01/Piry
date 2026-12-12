@@ -6,8 +6,12 @@ import android.content.SharedPreferences
 import android.util.Base64
 import org.json.JSONObject
 import uniffi.piry_ffi.PiryClient
+import uniffi.piry_ffi.createLocalVault
 import uniffi.piry_ffi.deriveLogin
+import uniffi.piry_ffi.headerFromLogin
 import uniffi.piry_ffi.openWithAccountKey
+import uniffi.piry_ffi.unlockLocal
+import uniffi.piry_ffi.unlockLocalWithRecovery
 import java.io.File
 import javax.crypto.Cipher
 
@@ -19,9 +23,11 @@ class PiryApp : Application() {
 }
 
 /**
- * App-wide vault state. Everything persisted here is ciphertext or public:
- * the sync cache, the wrapped account bundle, KDF params, and Keystore-wrapped
- * token/account key. Plaintext exists only inside [client] while unlocked.
+ * App-wide vault state. The vault is local first (docs/decisions.md D26): it is created
+ * and unlocked on the device with no account, and sync is an opt-in from Settings.
+ * Everything persisted here is ciphertext or public: the vault cache, the local header
+ * (wrapped keys, salt, KDF params), and the Keystore-wrapped sync token and account key.
+ * Plaintext exists only inside [client] while unlocked.
  */
 object Vault {
     private lateinit var prefs: SharedPreferences
@@ -36,10 +42,22 @@ object Vault {
     fun init(ctx: Context) {
         prefs = ctx.getSharedPreferences("piry", Context.MODE_PRIVATE)
         cacheFile = File(ctx.noBackupFilesDir, "vault.json")
+        migrateSignedInInstall()
     }
 
-    val isSetUp get() = prefs.contains("bundle")
+    /** Installs from before local-first stored the sync login's params and bundle separately. */
+    private fun migrateSignedInInstall() {
+        if (header != null) return
+        val prelogin = prefs.getString("prelogin", null) ?: return
+        val bundle = prefs.getString("bundle", null) ?: return
+        prefs.edit().putString("header", headerFromLogin(prelogin, bundle)).remove("prelogin").remove("bundle").apply()
+    }
+
+    private val header: String? get() = prefs.getString("header", null)
+    val isSetUp get() = header != null
     val isUnlocked get() = client != null
+    val syncOn get() = server.isNotEmpty()
+    val canRecover get() = header?.let { JSONObject(it).optString("wrapped_by_recovery").isNotEmpty() } ?: false
     val email get() = prefs.getString("email", "") ?: ""
     val server get() = prefs.getString("server", "") ?: ""
     val biometricEnabled get() = prefs.contains("bio_ct")
@@ -62,7 +80,7 @@ object Vault {
             }
         }
 
-    private fun api(auth: Boolean = true) = Api(server, if (auth) token else null)
+    private fun api() = Api(server, token)
 
     private fun readCache(): String? = cacheFile.takeIf { it.exists() }?.readText()
 
@@ -74,49 +92,90 @@ object Vault {
         tmp.renameTo(cacheFile)
     }
 
-    private fun afterLogin(server: String, email: String, prelogin: String, login: JSONObject, c: PiryClient) {
-        prefs.edit()
-            .putString("server", server.trimEnd('/'))
-            .putString("email", email)
-            .putString("prelogin", prelogin)
-            .putString("bundle", login.getJSONObject("bundle").toString())
-            .apply()
-        token = login.getString("token")
+    private fun setClient(c: PiryClient) {
+        if (client !== c) client?.destroy()
         client = c
         touch()
-        save()
     }
 
-    /** Blocking (network + Argon2id). Returns the recovery key to show once. */
-    fun register(server: String, email: String, password: String): String {
-        val r = uniffi.piry_ffi.register(email, password)
-        val api = Api(server)
-        api.register(r.registrationJson)
-        val reg = JSONObject(r.registrationJson)
-        val prelogin = JSONObject().put("kdf", reg.getJSONObject("kdf")).put("salt", reg.getString("salt")).toString()
-        val login = api.login(reg.getString("email"), reg.getString("auth_key"))
-        prefs.edit().remove("bio_iv").remove("bio_ct").apply()
-        afterLogin(server, reg.getString("email"), prelogin, login, r.client)
+    /** First run. Blocking (Argon2id). Returns the recovery key to show once. */
+    fun create(password: String): String {
+        check(!isSetUp) { "a vault already exists" }
+        val r = createLocalVault(password)
+        prefs.edit().clear().putString("header", r.headerJson).apply()
+        setClient(r.client)
+        save()
         return r.recoveryKey
     }
 
-    /** Blocking. Full login on a new device. */
-    fun login(server: String, email: String, password: String) {
+    /** Blocking (Argon2id). Offline unlock with the stored header. */
+    fun unlockWithPassword(password: String) {
+        setClient(unlockLocal(header!!, password, readCache()))
+    }
+
+    /** Forgotten password, local vaults only: unlock with the recovery key and set a new password. */
+    fun recover(recoveryKey: String, newPassword: String) {
+        check(!syncOn) { "turn off sync first" }
+        val c = unlockLocalWithRecovery(header!!, recoveryKey, readCache())
+        val newHeader = c.localChangePassword(header!!, newPassword)
+        prefs.edit().putString("header", newHeader).apply()
+        setClient(c)
+    }
+
+    /** Turn on sync with a new account holding this vault. Blocking. Returns the new recovery key. */
+    fun enableSyncNew(server: String, email: String, password: String): String {
+        val c = client ?: error("locked")
+        val s = c.syncSignup(header!!, email, password)
+        val api = Api(server)
+        api.register(s.registrationJson)
+        val reg = JSONObject(s.registrationJson)
+        val login = api.login(reg.getString("email"), reg.getString("auth_key"))
+        c.detachSync()
+        prefs.edit()
+            .putString("header", s.headerJson)
+            .putString("server", server.trimEnd('/'))
+            .putString("email", reg.getString("email"))
+            .apply()
+        token = login.getString("token")
+        save()
+        return s.recoveryKey
+    }
+
+    /**
+     * Turn on sync by signing in to an existing account. Blocking. On first run this is
+     * the whole setup; otherwise the unlocked local vault is merged into the account.
+     * Returns how many local items were copied in.
+     */
+    fun enableSyncExisting(server: String, email: String, password: String): Int {
+        val local = client
+        check(local != null || !isSetUp) { "locked" }
         val api = Api(server)
         val e = email.trim().lowercase()
         val prelogin = api.prelogin(e)
         val keys = deriveLogin(password, prelogin)
         val login = api.login(e, keys.authKey())
-        val c = keys.open(login.getJSONObject("bundle").toString(), null)
-        prefs.edit().remove("bio_iv").remove("bio_ct").apply()
-        afterLogin(server, e, prelogin, login, c)
+        val bundle = login.getJSONObject("bundle").toString()
+        val c = keys.open(bundle, null)
+        val sameKey = local != null && c.sameAccount(local)
+        val copied = local?.let { c.mergeLocal(it).toInt() } ?: 0
+        // A different account key means the biometric copy no longer opens this vault.
+        if (!sameKey) disableBiometric()
+        prefs.edit()
+            .putString("header", headerFromLogin(prelogin, bundle))
+            .putString("server", server.trimEnd('/'))
+            .putString("email", e)
+            .apply()
+        token = login.getString("token")
+        setClient(c)
+        save()
+        return copied
     }
 
-    /** Blocking (Argon2id). Offline unlock with the stored KDF params and bundle. */
-    fun unlockWithPassword(password: String) {
-        val keys = deriveLogin(password, prefs.getString("prelogin", null)!!)
-        client = keys.open(prefs.getString("bundle", null)!!, readCache())
-        touch()
+    /** Stop syncing. The vault stays on this device. */
+    fun disableSync() {
+        if (token != null) runCatching { api().logout() }
+        token = null
+        prefs.edit().remove("server").remove("email").apply()
     }
 
     // Biometric unlock: the account key is sealed with a biometric-bound Keystore key.
@@ -144,8 +203,8 @@ object Vault {
     fun unlockWithBiometric(authenticated: Cipher) {
         val key = authenticated.doFinal(unb64(prefs.getString("bio_ct", null)!!))
         try {
-            client = openWithAccountKey(key, prefs.getString("bundle", null)!!, readCache())
-            touch()
+            val bundle = JSONObject(header!!).getJSONObject("bundle").toString()
+            setClient(openWithAccountKey(key, bundle, readCache()))
         } finally {
             key.fill(0)
         }
@@ -170,11 +229,11 @@ object Vault {
         client = null
     }
 
-    fun logout() {
-        runCatching { api().logout() }
+    /** Delete the vault from this device, signing out of sync if it was on. */
+    fun erase() {
+        disableSync()
         lock()
         disableBiometric()
-        token = null
         cacheFile.delete()
         prefs.edit().clear().apply()
     }
@@ -182,6 +241,7 @@ object Vault {
     /** Blocking. Pull, push pending edits, resolve conflicts, pull again. Returns rollback warnings. */
     fun sync(): List<String> {
         val c = client ?: return emptyList()
+        if (!syncOn) return emptyList()
         val api = api()
         val warnings = c.applyPull(api.sync(c.cursor())).rollbackSuspected.toMutableList()
         repeat(2) { // second pass pushes conflict copies created by the first

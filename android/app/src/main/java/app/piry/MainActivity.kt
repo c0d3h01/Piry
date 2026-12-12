@@ -42,6 +42,8 @@ import javax.crypto.Cipher
 sealed interface Screen {
     data object Setup : Screen
     data object Locked : Screen
+    data object Recover : Screen
+    data class SyncSetup(val firstRun: Boolean) : Screen
     data object List : Screen
     data class Detail(val id: String) : Screen
     data class Edit(val id: String?, val kind: String) : Screen
@@ -62,9 +64,9 @@ class MainActivity : FragmentActivity() {
         super.onResume()
         Vault.checkAutoLock()
         screen = when {
-            !Vault.isSetUp -> Screen.Setup
-            !Vault.isUnlocked -> Screen.Locked
-            screen == Screen.Setup || screen == Screen.Locked -> Screen.List
+            !Vault.isSetUp -> if (screen is Screen.SyncSetup) screen else Screen.Setup
+            !Vault.isUnlocked -> if (screen == Screen.Recover) screen else Screen.Locked
+            screen == Screen.Setup || screen == Screen.Locked || screen == Screen.Recover -> Screen.List
             else -> screen
         }
     }
@@ -111,6 +113,8 @@ class MainActivity : FragmentActivity() {
         toast(e.message ?: "Error"); null
     } catch (e: java.io.IOException) {
         toast("Network error"); null
+    } catch (e: IllegalStateException) {
+        toast(e.message ?: "Error"); null
     }
 
     @Composable
@@ -126,6 +130,8 @@ class MainActivity : FragmentActivity() {
             when (val s = screen) {
                 Screen.Setup -> SetupScreen(::run)
                 Screen.Locked -> LockedScreen(::run)
+                Screen.Recover -> RecoverScreen(::run)
+                is Screen.SyncSetup -> SyncSetupScreen(s.firstRun, ::run)
                 Screen.List -> ListScreen(::run)
                 is Screen.Detail -> DetailScreen(s.id)
                 is Screen.Edit -> EditScreen(s.id, s.kind)
@@ -136,33 +142,40 @@ class MainActivity : FragmentActivity() {
     }
 
     @Composable
+    fun RecoveryKeyDialog(rk: String, text: String, onDone: () -> Unit) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Save your recovery key") },
+            text = { Text("$text\n\n$rk") },
+            confirmButton = { TextButton(onDone) { Text("I saved it") } },
+        )
+    }
+
+    /** First run: create a vault on this device. No account or server is needed. */
+    @Composable
     fun SetupScreen(run: (() -> Unit, () -> Unit) -> Any) {
-        var server by remember { mutableStateOf("https://") }
-        var email by remember { mutableStateOf("") }
         var password by remember { mutableStateOf("") }
+        var repeat by remember { mutableStateOf("") }
         var recovery by remember { mutableStateOf<String?>(null) }
         Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Piry", style = MaterialTheme.typography.headlineLarge)
-            OutlinedTextField(server, { server = it }, label = { Text("Server URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(email, { email = it }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email))
+            Text("Your vault is stored encrypted on this device. No account is needed. You can turn on sync later in Settings.")
             PasswordField(password, { password = it }, "Master password")
-            Text("At least 12 characters. It cannot be reset by the server.", style = MaterialTheme.typography.bodySmall)
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button({ run({ Vault.login(server, email, password) }) { password = ""; screen = Screen.List } }) { Text("Log in") }
-                OutlinedButton({
+            PasswordField(repeat, { repeat = it }, "Repeat master password")
+            Text("At least 12 characters. Nobody can reset it for you.", style = MaterialTheme.typography.bodySmall)
+            Button({
+                if (password != repeat) toast("Passwords do not match")
+                else {
                     var rk = ""
-                    run({ rk = Vault.register(server, email, password) }) { password = ""; recovery = rk }
-                }) { Text("Create account") }
-            }
+                    run({ rk = Vault.create(password) }) { password = ""; repeat = ""; recovery = rk }
+                }
+            }) { Text("Create vault") }
+            TextButton({ screen = Screen.SyncSetup(firstRun = true) }) { Text("I already use Piry sync") }
         }
         recovery?.let { rk ->
-            AlertDialog(
-                onDismissRequest = {},
-                title = { Text("Save your recovery key") },
-                text = { Text("This is the only way back in if you forget your master password. Write it down and keep it offline. It will not be shown again.\n\n$rk") },
-                confirmButton = { TextButton({ recovery = null; screen = Screen.List }) { Text("I saved it") } },
-            )
+            RecoveryKeyDialog(rk, "This is the only way back in if you forget your master password. Write it down and keep it offline. It will not be shown again.") {
+                recovery = null; screen = Screen.List
+            }
         }
     }
 
@@ -175,11 +188,73 @@ class MainActivity : FragmentActivity() {
         LaunchedEffect(Unit) { if (Vault.biometricEnabled) bio() }
         Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text("Piry is locked", style = MaterialTheme.typography.headlineSmall)
-            Text(Vault.email)
+            Text(if (Vault.syncOn) "Synced as ${Vault.email}" else "Local vault")
             PasswordField(password, { password = it }, "Master password")
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button({ run({ Vault.unlockWithPassword(password) }) { password = ""; screen = Screen.List } }) { Text("Unlock") }
                 if (Vault.biometricEnabled) OutlinedButton({ bio() }) { Text("Biometrics") }
+            }
+            if (Vault.canRecover && !Vault.syncOn) TextButton({ screen = Screen.Recover }) { Text("Forgot password?") }
+        }
+    }
+
+    @Composable
+    fun RecoverScreen(run: (() -> Unit, () -> Unit) -> Any) {
+        BackHandler { screen = Screen.Locked }
+        var rk by remember { mutableStateOf("") }
+        var password by remember { mutableStateOf("") }
+        var repeat by remember { mutableStateOf("") }
+        Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Reset master password", style = MaterialTheme.typography.headlineSmall)
+            OutlinedTextField(rk, { rk = it }, label = { Text("Recovery key") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false))
+            PasswordField(password, { password = it }, "New master password")
+            PasswordField(repeat, { repeat = it }, "Repeat new master password")
+            Button({
+                if (password != repeat) toast("Passwords do not match")
+                else run({ Vault.recover(rk, password) }) { rk = ""; password = ""; repeat = ""; toast("Master password changed"); screen = Screen.List }
+            }) { Text("Reset") }
+            TextButton({ screen = Screen.Locked }) { Text("Back") }
+        }
+    }
+
+    /** Opt-in sync: create a sync account for this vault, or sign in to an existing one. */
+    @Composable
+    fun SyncSetupScreen(firstRun: Boolean, run: (() -> Unit, () -> Unit) -> Any) {
+        val back = { screen = if (firstRun) Screen.Setup else Screen.Settings }
+        BackHandler { back() }
+        var server by remember { mutableStateOf("https://") }
+        var email by remember { mutableStateOf("") }
+        var password by remember { mutableStateOf("") }
+        var recovery by remember { mutableStateOf<String?>(null) }
+        Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(if (firstRun) "Sign in to Piry sync" else "Turn on sync", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                if (firstRun) "Your vault is downloaded and kept on this device, and stays in sync with your other devices."
+                else "Sync keeps this vault on your other devices. The server only stores encrypted data. Signing in to an existing account adds this vault's items to it, and that account's master password is used from then on.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            OutlinedTextField(server, { server = it }, label = { Text("Server URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(email, { email = it }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email))
+            PasswordField(password, { password = it }, if (firstRun) "Master password" else "Current master password")
+            Button({
+                var n = 0
+                run({ n = Vault.enableSyncExisting(server, email, password) }) {
+                    password = ""
+                    toast(if (n > 0) "Sync on. $n local item(s) added to your account." else "Sync on")
+                    screen = Screen.List
+                }
+            }) { Text("Sign in to existing account") }
+            if (!firstRun) OutlinedButton({
+                var rk = ""
+                run({ rk = Vault.enableSyncNew(server, email, password) }) { password = ""; recovery = rk }
+            }) { Text("Create sync account") }
+            TextButton({ back() }) { Text("Back") }
+        }
+        recovery?.let { rk ->
+            RecoveryKeyDialog(rk, "Sync is on. This new recovery key replaces the old one, which no longer works. Write it down and keep it offline. It will not be shown again.") {
+                recovery = null; screen = Screen.List
             }
         }
     }
@@ -190,12 +265,12 @@ class MainActivity : FragmentActivity() {
         var items by remember { mutableStateOf(Vault.client?.summaries() ?: emptyList()) }
         var addMenu by remember { mutableStateOf(false) }
         fun refresh() { items = Vault.client?.summaries() ?: emptyList() }
-        LaunchedEffect(Unit) { run({ Vault.sync() }) { refresh() } }
+        LaunchedEffect(Unit) { if (Vault.syncOn) run({ Vault.sync() }) { refresh() } }
         Scaffold(
             topBar = {
                 Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(query, { query = it }, placeholder = { Text("Search") }, singleLine = true, modifier = Modifier.weight(1f))
-                    TextButton({ run({ Vault.sync() }) { refresh() } }) { Text("Sync") }
+                    if (Vault.syncOn) TextButton({ run({ Vault.sync() }) { refresh() } }) { Text("Sync") }
                     TextButton({ screen = Screen.Settings }) { Text("⋮") }
                 }
             },
@@ -319,10 +394,11 @@ class MainActivity : FragmentActivity() {
     fun SettingsScreen(run: (() -> Unit, () -> Unit) -> Any) {
         BackHandler { screen = Screen.List }
         var bio by remember { mutableStateOf(Vault.biometricEnabled) }
+        var syncOn by remember { mutableStateOf(Vault.syncOn) }
+        var confirmErase by remember { mutableStateOf(false) }
         val canBio = BiometricManager.from(this).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) == BiometricManager.BIOMETRIC_SUCCESS
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             TextButton({ screen = Screen.List }) { Text("← Back") }
-            Text("Signed in as ${Vault.email}")
             Text("Your key fingerprint: ${Vault.client?.ownFingerprint()}", style = MaterialTheme.typography.bodySmall)
             Row {
                 Text("Unlock with biometrics", Modifier.weight(1f).padding(top = 12.dp))
@@ -332,8 +408,26 @@ class MainActivity : FragmentActivity() {
                 }, enabled = canBio)
             }
             Button({ Vault.lock(); screen = Screen.Locked }) { Text("Lock now") }
-            OutlinedButton({ run({ Vault.logout() }) { screen = Screen.Setup } }) { Text("Log out and erase local data") }
+
+            Text("Sync", style = MaterialTheme.typography.titleMedium)
+            if (syncOn) {
+                Text("On. Signed in as ${Vault.email}.")
+                OutlinedButton({ run({ Vault.disableSync() }) { syncOn = false; toast("Sync off. Your vault stays on this device.") } }) { Text("Turn off sync") }
+            } else {
+                Text("Off. Your vault is only on this device.")
+                Button({ screen = Screen.SyncSetup(firstRun = false) }) { Text("Turn on sync") }
+            }
+
+            Text("This device", style = MaterialTheme.typography.titleMedium)
+            OutlinedButton({ confirmErase = true }) { Text("Erase vault from this device") }
         }
+        if (confirmErase) AlertDialog(
+            onDismissRequest = { confirmErase = false },
+            title = { Text("Erase vault?") },
+            text = { Text(if (syncOn) "The copy on this device is deleted. Your synced account is kept." else "Sync is off, so no other copy exists. Your items are gone for good unless you have a backup.") },
+            confirmButton = { TextButton({ confirmErase = false; run({ Vault.erase() }) { screen = Screen.Setup } }) { Text("Erase") } },
+            dismissButton = { TextButton({ confirmErase = false }) { Text("Cancel") } },
+        )
     }
 
     @Composable
