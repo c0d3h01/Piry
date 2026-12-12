@@ -51,11 +51,25 @@ export async function readJson(req: Request, maxBytes = 1 << 20): Promise<Record
   }
 }
 
+/** Buffer the body, stopping with 413 as soon as it passes `maxBytes`, whatever Content-Length claims. */
 export async function readBody(req: Request, maxBytes: number): Promise<Uint8Array> {
-  const len = Number(req.headers.get("content-length") ?? "0");
-  if (len > maxBytes) throw new HttpError(413, "too_large");
-  const buf = new Uint8Array(await req.arrayBuffer());
-  if (buf.byteLength > maxBytes) throw new HttpError(413, "too_large");
+  if (Number(req.headers.get("content-length") ?? "0") > maxBytes) throw new HttpError(413, "too_large");
+  if (!req.body) return new Uint8Array();
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      await reader.cancel();
+      throw new HttpError(413, "too_large");
+    }
+    chunks.push(value);
+  }
+  const buf = new Uint8Array(size);
+  chunks.reduce((at, c) => (buf.set(c, at), at + c.byteLength), 0);
   return buf;
 }
 

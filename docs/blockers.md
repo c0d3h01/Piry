@@ -12,7 +12,8 @@ Needs the owner's Cloudflare account. Steps once logged in (`npx wrangler login`
 1. `npx wrangler d1 create piry` and paste the `database_id` into `backend/wrangler.jsonc`.
 2. `npx wrangler r2 bucket create piry-blobs`.
 3. `npx wrangler secret put PRELOGIN_SECRET` (a long random value, e.g. `openssl rand -base64 32`).
-4. `npx wrangler d1 migrations apply piry --remote`, then `npm run deploy`.
+4. Add the API's custom domain to `backend/wrangler.jsonc`, for example `"routes": [{ "pattern": "api.example.com", "custom_domain": true }]`. `workers_dev` is off, so without a route the Worker answers no HTTP requests.
+5. `npx wrangler d1 migrations apply piry --remote`, then `npm run deploy`.
 Not done by the build session: the backend is tested locally in workerd only.
 
 ## B3. Android release signing
