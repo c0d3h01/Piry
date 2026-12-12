@@ -19,13 +19,14 @@ import uniffi.piry_ffi.PiryClient
 
 /**
  * Offers matching logins. Matching is done by the core (same registrable domain,
- * no https→http downgrade; apps by exact package). When locked, the response asks
- * the user to unlock first. Saving new logins from forms is not implemented yet.
+ * no https→http downgrade; apps by exact package). A web page counts only in a
+ * pinned browser ([TrustedBrowsers]). When locked, the response asks the user to
+ * unlock first. Saving new logins from forms is not implemented yet.
  */
 class PiryAutofillService : AutofillService() {
     override fun onFillRequest(request: FillRequest, cancellationSignal: CancellationSignal, callback: FillCallback) {
         val structure = request.fillContexts.last().structure
-        val form = AutofillParser.parse(structure)
+        val form = AutofillParser.parse(structure, packageManager)
         if (form == null || form.packageName == packageName || !Vault.isSetUp) return callback.onSuccess(null)
         val client = Vault.client
         if (client != null) return callback.onSuccess(buildResponse(this, client, form))
