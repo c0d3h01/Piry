@@ -1,6 +1,7 @@
 //! Password generator using the OS CSPRNG with unbiased sampling.
 
 use rand_core::{OsRng, RngCore};
+use zeroize::Zeroizing;
 
 const LOWER: &str = "abcdefghijkmnopqrstuvwxyz";
 const UPPER: &str = "ABCDEFGHJKLMNPQRSTUVWXYZ";
@@ -29,9 +30,14 @@ pub fn generate_password(len: usize, symbols: bool) -> String {
     }
     let all: Vec<char> = classes.concat().chars().collect();
     loop {
-        let pw: String = (0..len).map(|_| all[uniform(all.len())]).collect();
+        // Every char is ASCII, so the buffer never reallocates and leaves no copy behind.
+        // A rejected candidate is wiped on drop; the accepted one is moved out.
+        let mut pw = Zeroizing::new(String::with_capacity(len));
+        for _ in 0..len {
+            pw.push(all[uniform(all.len())]);
+        }
         if classes.iter().all(|c| pw.chars().any(|ch| c.contains(ch))) {
-            return pw;
+            return std::mem::take(&mut *pw);
         }
     }
 }
