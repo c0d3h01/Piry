@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::account::{self, AccountBundle, Registration, Unlocked};
+use crate::account::{self, AccountBundle, Unlocked};
 use crate::crypto::{KdfParams, Key};
 use crate::item::{Item, ItemKind};
 use crate::sync::{PullReport, PushOp, RemoteItem, SyncResponse, Vault};
@@ -54,19 +54,6 @@ pub struct Client {
 }
 
 impl Client {
-    /// Create an account. Returns the client, the registration body, and the recovery key to show once.
-    pub fn register(email: &str, password: &str) -> Result<(Client, Registration, String), Error> {
-        let (reg, recovery, keys) = account::register(email, password, KdfParams::default())?;
-        Ok((
-            Client {
-                keys,
-                vault: Vault::default(),
-            },
-            reg,
-            recovery,
-        ))
-    }
-
     /// Unlock with the password KEK. `cache` is a previous [`Client::cache`] output, if any.
     pub fn open(kek: &Key, bundle: &AccountBundle, cache: Option<&str>) -> Result<Client, Error> {
         Self::from_keys(account::unlock(kek, bundle)?, cache)
@@ -95,20 +82,6 @@ impl Client {
         )
     }
 
-    /// Recovery: unlock with the recovery key and the server's `wrapped_by_recovery`.
-    pub fn open_with_recovery(
-        recovery_key: &str,
-        wrapped_by_recovery: &str,
-        bundle: &AccountBundle,
-        cache: Option<&str>,
-    ) -> Result<Client, Error> {
-        let rk = account::derive_recovery_keys(&account::parse_recovery_key(recovery_key)?);
-        Self::from_keys(
-            account::unlock_with_recovery(&rk.kek, wrapped_by_recovery, bundle)?,
-            cache,
-        )
-    }
-
     pub(crate) fn from_keys(keys: Unlocked, cache: Option<&str>) -> Result<Client, Error> {
         let vault = match cache {
             Some(c) if !c.is_empty() => Vault::from_json(c)?,
@@ -120,10 +93,6 @@ impl Client {
     /// Raw account key, only for wrapping with a hardware-backed OS key. Zeroized on drop.
     pub fn account_key_for_keystore(&self) -> Zeroizing<Vec<u8>> {
         Zeroizing::new(self.keys.account_key.as_bytes().to_vec())
-    }
-
-    pub fn change_password(&self, new_password: &str) -> Result<account::PasswordChange, Error> {
-        account::change_password(&self.keys.account_key, new_password, KdfParams::default())
     }
 
     pub fn public_key(&self) -> [u8; 32] {
@@ -527,7 +496,7 @@ mod tests {
 
     #[test]
     fn biometric_reopen_and_matching() {
-        // Fast KDF via the lower-level API; Client::register uses production params.
+        // Fast KDF via the lower-level API.
         let (reg, _, keys) = account::register(
             "a@b.c",
             "a long enough password",

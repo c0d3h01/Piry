@@ -52,7 +52,8 @@ test("register, sync across two devices, conflict copy, wrong password", { timeo
   const email = `e2e-${Date.now()}@example.com`;
   const password = "correct horse battery staple";
 
-  const reg = piry.register(email, password);
+  const created = piry.createLocalVault(password);
+  const reg = JSON.parse(created.takeClient().syncSignup(created.header, email, password));
   await apiJson(server, null, "POST", "/v1/register", reg.registration);
   assert.match(reg.recoveryKey, /^([A-Z2-7]{4}-){12}[A-Z2-7]{4}$/);
 
@@ -89,13 +90,12 @@ test("register, sync across two devices, conflict copy, wrong password", { timeo
 });
 
 test("import, plaintext export and encrypted backup through the wasm build", { timeout: 60_000 }, () => {
-  const reg = piry.register(`io-${Date.now()}@example.com`, "correct horse battery staple");
-  const c = reg.takeClient();
+  const c = piry.createLocalVault("correct horse battery staple").takeClient();
   assert.equal(c.importItems("chrome_csv", "name,url,username,password\nGH,https://github.com,octo,pw1\n"), 1);
   assert.equal(JSON.parse(c.exportBitwarden()).items[0].login.password, "pw1");
   const backup = c.createBackup("backup password 123");
   assert.ok(!backup.includes("pw1"));
-  const fresh = piry.register(`io2-${Date.now()}@example.com`, "correct horse battery staple").takeClient();
+  const fresh = piry.createLocalVault("correct horse battery staple").takeClient();
   assert.equal(fresh.restoreBackup(backup, "backup password 123"), 1);
   assert.throws(() => fresh.restoreBackup(backup, "wrong password 1234"), /decryption failed/);
 });

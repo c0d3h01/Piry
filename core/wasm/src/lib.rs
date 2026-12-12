@@ -50,40 +50,6 @@ pub fn derive_login(password: &str, prelogin_json: &str) -> Result<LoginKeys, Js
     Ok(LoginKeys(client::derive_login(password, &p).map_err(err)?))
 }
 
-/// Returns `{registration, recoveryKey}` as JSON plus the client via `takeClient`.
-#[wasm_bindgen]
-pub struct Registered {
-    client: Option<Client>,
-    registration: String,
-    recovery_key: String,
-}
-
-#[wasm_bindgen]
-impl Registered {
-    #[wasm_bindgen(getter)]
-    pub fn registration(&self) -> String {
-        self.registration.clone()
-    }
-    #[wasm_bindgen(getter, js_name = recoveryKey)]
-    pub fn recovery_key(&self) -> String {
-        self.recovery_key.clone()
-    }
-    #[wasm_bindgen(js_name = takeClient)]
-    pub fn take_client(&mut self) -> Option<WasmClient> {
-        self.client.take().map(WasmClient)
-    }
-}
-
-#[wasm_bindgen]
-pub fn register(email: &str, password: &str) -> Result<Registered, JsError> {
-    let (c, reg, recovery_key) = Client::register(email, password).map_err(err)?;
-    Ok(Registered {
-        client: Some(c),
-        registration: to_json(&reg),
-        recovery_key,
-    })
-}
-
 /// Re-open after a service worker restart with the account key kept in session storage.
 #[wasm_bindgen(js_name = openWithAccountKey)]
 pub fn open_with_account_key(

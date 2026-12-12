@@ -138,7 +138,11 @@ pub fn unlock_with_recovery(
         .wrapped_by_recovery
         .as_deref()
         .ok_or(Error::NotFound)?;
-    Client::open_with_recovery(recovery_key, wrapped, &header.bundle, cache)
+    let rk = account::derive_recovery_keys(&account::parse_recovery_key(recovery_key)?);
+    Client::from_keys(
+        account::unlock_with_recovery(&rk.kek, wrapped, &header.bundle)?,
+        cache,
+    )
 }
 
 /// Rewrap the account key under a new master password. Items are untouched.

@@ -113,25 +113,6 @@ pub fn derive_login(password: String, prelogin_json: String) -> Result<Arc<Login
     Ok(Arc::new(LoginKeys(client::derive_login(&password, &p)?)))
 }
 
-#[derive(uniffi::Record)]
-pub struct Registered {
-    pub client: Arc<PiryClient>,
-    /// Body for `POST /v1/register`.
-    pub registration_json: String,
-    /// Show once; the user must store it offline.
-    pub recovery_key: String,
-}
-
-#[uniffi::export]
-pub fn register(email: String, password: String) -> Result<Registered, PiryError> {
-    let (c, reg, recovery_key) = Client::register(&email, &password)?;
-    Ok(Registered {
-        client: PiryClient::wrap(c),
-        registration_json: serde_json::to_string(&reg).expect("Registration serializes"),
-        recovery_key,
-    })
-}
-
 #[uniffi::export]
 pub fn open_with_account_key(
     account_key: Vec<u8>,
@@ -142,27 +123,6 @@ pub fn open_with_account_key(
     let bundle: AccountBundle = parse(&bundle_json)?;
     Ok(PiryClient::wrap(Client::open_with_account_key(
         &account_key,
-        &bundle,
-        cache_json.as_deref(),
-    )?))
-}
-
-/// `recover_json` is the `POST /v1/recover` response.
-#[uniffi::export]
-pub fn open_with_recovery(
-    recovery_key: String,
-    recover_json: String,
-    cache_json: Option<String>,
-) -> Result<Arc<PiryClient>, PiryError> {
-    let v: serde_json::Value = parse(&recover_json)?;
-    let wrapped = v["wrapped_by_recovery"]
-        .as_str()
-        .ok_or(piry_core::Error::Format)?;
-    let bundle: AccountBundle =
-        serde_json::from_value(v["bundle"].clone()).map_err(|_| piry_core::Error::Format)?;
-    Ok(PiryClient::wrap(Client::open_with_recovery(
-        &recovery_key,
-        wrapped,
         &bundle,
         cache_json.as_deref(),
     )?))
@@ -379,14 +339,6 @@ impl PiryClient {
         self.lock().account_key_for_keystore().to_vec()
     }
 
-    /// Body for `POST /v1/password` (add `current_auth_key` from `derive_login`).
-    pub fn change_password_json(&self, new_password: String) -> Result<String, PiryError> {
-        Ok(
-            serde_json::to_string(&self.lock().change_password(&new_password)?)
-                .expect("serializes"),
-        )
-    }
-
     /// `format`: bitwarden_json, chrome_csv, firefox_csv, onepassword_csv or lastpass_csv.
     pub fn import_items(&self, format: String, data: String) -> Result<u32, PiryError> {
         Ok(self.lock().import(&format, &data)? as u32)
@@ -526,8 +478,8 @@ mod tests {
 
     #[test]
     fn json_surface_roundtrip() {
-        // Production KDF params make this the slowest test (~0.3 s); it proves the FFI uses them.
-        let r = register("a@b.c".into(), "a long enough password".into()).unwrap();
+        // Production KDF params make this the slowest test; it proves the FFI uses them.
+        let r = create_local_vault("a long enough password".into()).unwrap();
         let id = r.client.upsert_json(None, None, r#"{"type":"login","name":"X","login":{"username":"u","password":"p","uris":["https://x.com"]}}"#.into()).unwrap();
         assert_eq!(r.client.summaries()[0].kind, "login");
         assert_eq!(r.client.matching_logins("https://x.com/a".into()).len(), 1);
@@ -535,7 +487,16 @@ mod tests {
         assert_eq!(ops[0].method, "PUT");
         r.client.ack_push(id.clone(), 1);
 
-        let reg: serde_json::Value = serde_json::from_str(&r.registration_json).unwrap();
+        let s = r
+            .client
+            .sync_signup(
+                r.header_json.clone(),
+                "a@b.c".into(),
+                "a long enough password".into(),
+            )
+            .unwrap();
+        let reg: serde_json::Value = serde_json::from_str(&s.registration_json).unwrap();
+        assert_eq!(reg["kdf"], serde_json::json!({"m": 65536, "t": 3, "p": 4}));
         let prelogin = serde_json::json!({"kdf": reg["kdf"], "salt": reg["salt"]}).to_string();
         let keys = derive_login("a long enough password".into(), prelogin).unwrap();
         assert_eq!(keys.auth_key(), reg["auth_key"].as_str().unwrap());
