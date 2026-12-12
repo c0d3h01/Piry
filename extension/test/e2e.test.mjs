@@ -87,3 +87,15 @@ test("register, sync across two devices, conflict copy, wrong password", { timeo
   const bad = pity.deriveLogin("wrong password here", JSON.stringify(prelogin));
   await assert.rejects(apiJson(server, null, "POST", "/v1/login", JSON.stringify({ email, auth_key: bad.authKey() })), /bad_credentials/);
 });
+
+test("import, plaintext export and encrypted backup through the wasm build", { timeout: 60_000 }, () => {
+  const reg = pity.register(`io-${Date.now()}@example.com`, "correct horse battery staple");
+  const c = reg.takeClient();
+  assert.equal(c.importItems("chrome_csv", "name,url,username,password\nGH,https://github.com,octo,pw1\n"), 1);
+  assert.equal(JSON.parse(c.exportBitwarden()).items[0].login.password, "pw1");
+  const backup = c.createBackup("backup password 123");
+  assert.ok(!backup.includes("pw1"));
+  const fresh = pity.register(`io2-${Date.now()}@example.com`, "correct horse battery staple").takeClient();
+  assert.equal(fresh.restoreBackup(backup, "backup password 123"), 1);
+  assert.throws(() => fresh.restoreBackup(backup, "wrong password 1234"), /decryption failed/);
+});

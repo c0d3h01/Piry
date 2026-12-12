@@ -65,3 +65,12 @@ The bearer token is stored unencrypted in extension storage (like a cookie). It 
 
 ## D21. Sender check by URL, not by tab
 The worker accepts messages only from URLs under the extension's own origin. Checking `sender.tab` alone would also refuse the popup when it is opened as a tab.
+
+## D22. Import scope
+Supported: Bitwarden unencrypted JSON, Chrome CSV, Firefox CSV, 1Password CSV, LastPass CSV. Not supported: Bitwarden account-encrypted exports (only Bitwarden can read them) and 1Password `.1pux`. CSV columns are matched by header name, so column order does not matter. Unknown Bitwarden item types (e.g. SSH keys) are kept as notes with the raw data attached.
+
+## D23. Restore and import add items, never overwrite
+Imports and backup restores create new items. Duplicates are possible; nothing existing is replaced or deleted.
+
+## D24. Backups have their own password
+A backup is Argon2id + XChaCha20-Poly1305 under a separate backup password, so it can be restored on a fresh account and survives a master password change. Desktop saves to Downloads or uploads to R2 (`PUT /v1/backups/:id`). Android and the extension have the bindings but no UI for it yet.

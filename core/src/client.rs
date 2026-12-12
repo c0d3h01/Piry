@@ -243,6 +243,44 @@ impl Client {
         Ok(warnings)
     }
 
+    /// Import an export file from another manager as new items. Returns how many were added.
+    pub fn import(&mut self, format: &str, data: &str) -> Result<usize, Error> {
+        let items = crate::transfer::import(crate::transfer::Format::parse(format)?, data)?;
+        self.add_all(&items)
+    }
+
+    fn add_all(&mut self, items: &[Item]) -> Result<usize, Error> {
+        for it in items {
+            self.upsert(None, None, it)?;
+        }
+        Ok(items.len())
+    }
+
+    fn all_items(&self) -> Vec<Item> {
+        self.vault
+            .list(&self.keys)
+            .0
+            .into_iter()
+            .map(|(_, it)| it)
+            .collect()
+    }
+
+    /// Plaintext Bitwarden-compatible JSON of every readable item.
+    pub fn export_bitwarden(&self) -> String {
+        crate::transfer::export_bitwarden(&self.all_items())
+    }
+
+    /// Encrypted backup of every readable item under its own password.
+    pub fn create_backup(&self, password: &str) -> Result<String, Error> {
+        crate::transfer::create_backup(&self.all_items(), password, KdfParams::default())
+    }
+
+    /// Restore a backup as new items (existing items are kept). Returns how many were added.
+    pub fn restore_backup(&mut self, data: &str, password: &str) -> Result<usize, Error> {
+        let items = crate::transfer::open_backup(data, password)?;
+        self.add_all(&items)
+    }
+
     /// Logins whose saved URIs match `page_url` (same registrable domain; an
     /// `https` login never matches an `http` page).
     pub fn matching_logins(&self, page_url: &str) -> Vec<Summary> {

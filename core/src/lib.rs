@@ -10,6 +10,7 @@ pub mod generator;
 pub mod item;
 pub mod sync;
 pub mod totp;
+pub mod transfer;
 
 /// Errors are deliberately coarse: no variant carries user data.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
