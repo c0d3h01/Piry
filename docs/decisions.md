@@ -88,3 +88,6 @@ Harshal's ask: no login at startup; secrets are stored on the device by default.
 - The recovery key resets the password offline only while sync is off. With sync on, a password change must go through the server so other devices keep working; that flow has no UI yet.
 - The extension has no recovery-key reset screen yet (Android and desktop do). Biometric unlock stays Android-only (D18).
 - Installs that were already signed in keep working: their stored prelogin params and bundle are turned into a local header on first launch.
+
+## D27. Cap on total Argon2 cost
+`KdfParams::check` also refuses parameters whose memory times passes exceeds 3 GiB (`KdfParams::MAX_COST`, in KiB). The separate bounds (m up to 1 GiB, t up to 100) allowed 1 GiB at t=100, so a server's prelogin answer, an edited local header or a backup file could make one unlock take minutes. The cap still admits the default (64 MiB, t=3, 1/16 of the cap), the 1 GiB maximum at t=3, and the minimum memory at t=100. To raise it, change `MAX_COST`. Clients only read parameters within the cap, so a higher value needs every client updated before any account or backup uses it. The backend's register check does not apply the cap yet.
