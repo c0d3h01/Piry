@@ -55,15 +55,37 @@ async function call(cmd, args) {
   }
 }
 
+// True while a value Piry copied may still be on the clipboard.
+let copied = false;
+let clipTimer;
+function clearClipboard() {
+  clearTimeout(clipTimer);
+  copied = false;
+  return navigator.clipboard.writeText("").catch(() => {});
+}
+
 async function copy(label, value) {
   await navigator.clipboard.writeText(value);
+  copied = true;
   toast(`${label} copied (clears in 30 s)`);
-  setTimeout(async () => {
-    // Only clear if the clipboard still holds our value.
-    try {
-      if ((await navigator.clipboard.readText()) === value) await navigator.clipboard.writeText("");
-    } catch {}
+  clearTimeout(clipTimer);
+  clipTimer = setTimeout(async () => {
+    // Leave something the user copied since then alone, but clear the clipboard when
+    // it cannot be read: a secret left there is worse than an emptied clipboard.
+    const now = await navigator.clipboard.readText().catch(() => null);
+    if (now === null || now === value) await clearClipboard();
+    else copied = false;
   }, 30_000);
+}
+
+// On lock, drop everything the unlocked session held: the TOTP timer (its closure holds
+// the secret), the selected item, the list, and a value Piry put on the clipboard.
+function forgetSession() {
+  clearInterval(totpTimer);
+  totpTimer = undefined;
+  selected = null;
+  window.__refresh = null;
+  if (copied) clearClipboard();
 }
 
 // Rust owns the auto-lock deadline and locks even if this timer never fires. The timer
@@ -87,6 +109,7 @@ function resetIdle() {
 async function route() {
   const s = await invoke("status");
   autoLockMs = s.autoLockSecs * 1000;
+  if (!s.unlocked) forgetSession();
   if (s.damaged) return damagedView(s);
   if (!s.setUp) return welcomeView();
   if (!s.unlocked) return lockedView(s);
@@ -273,7 +296,12 @@ async function showItem(pane, id) {
     if (k === "totp" && v) {
       const row = h("div", { class: "row" });
       const tick = async () => {
-        const c = await invoke("totp", { uri: v }).catch(() => null);
+        let c = null;
+        try {
+          c = await invoke("totp", { uri: v });
+        } catch (e) {
+          if (String(e) === "locked") return route();
+        }
         row.replaceChildren(...(c ? valueRow(`code (${c.remaining}s)`, c.code, false).childNodes : [h("span", { class: "err", text: "invalid TOTP secret" })]));
       };
       tick();

@@ -37,7 +37,7 @@
 - Desktop files are readable only by the user on Unix (vault file 0600, folder 0700).
 
 ### A4. Malware on an unlocked device, or a compromised OS
-- **Out of scope.** It can read memory and keystrokes. We reduce exposure (zeroize keys on lock, clipboard auto-clear after 30 s, no secrets in logs) but cannot defend.
+- **Out of scope.** It can read memory and keystrokes. We reduce exposure (zeroize keys on lock, clipboard auto-clear after 30 s, and on desktop also on lock, no secrets in logs) but cannot defend.
 
 ### A5. Malicious web page (extension autofill)
 - Autofill only fills on an exact registrable-domain match (eTLD+1) and only after a user gesture. No fill into cross-origin iframes. No fill on `http:` pages when the saved URI is `https:`.
