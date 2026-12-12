@@ -1,4 +1,5 @@
-// Piry background service worker: holds the unlocked vault and talks to the server.
+// Piry background service worker: holds the unlocked vault and, when sync is on, talks
+// to the server. The vault is local first (docs/decisions.md D26): sync is optional.
 // Only the popup may call it (content scripts are rejected). Plaintext leaves here only
 // for the one item the user asked to view, copy or fill.
 import init, * as piry from "../pkg/piry_wasm.js";
@@ -18,7 +19,15 @@ const b64 = (bytes) => btoa(String.fromCharCode(...bytes));
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 
 async function prefs() {
-  return local.get(["server", "email", "prelogin", "bundle", "token", "cache"]);
+  const p = await local.get(["header", "server", "email", "prelogin", "bundle", "token", "cache"]);
+  // Installs from before local-first stored the sync login's params and bundle separately.
+  if (!p.header && p.prelogin && p.bundle) {
+    await ready;
+    p.header = JSON.parse(piry.headerFromLogin(JSON.stringify(p.prelogin), JSON.stringify(p.bundle)));
+    await local.set({ header: p.header });
+    await local.remove(["prelogin", "bundle"]);
+  }
+  return p;
 }
 
 async function remember(c) {
@@ -47,18 +56,12 @@ async function getClient() {
   const { accountKey } = await session.get("accountKey");
   if (!accountKey) return null;
   const p = await prefs();
-  client = piry.openWithAccountKey(unb64(accountKey), JSON.stringify(p.bundle), p.cache ?? null);
+  client = piry.openWithAccountKey(unb64(accountKey), JSON.stringify(p.header.bundle), p.cache ?? null);
   return client;
 }
 
 async function save() {
   if (client) await local.set({ cache: client.cache() });
-}
-
-async function afterLogin(server, email, prelogin, login, c) {
-  await local.set({ server: server.replace(/\/+$/, ""), email, prelogin, bundle: login.bundle, token: login.token, cache: null });
-  await remember(c);
-  await save();
 }
 
 async function requireClient() {
@@ -77,49 +80,96 @@ async function ensureHostPermission(server) {
 const handlers = {
   async status() {
     const p = await prefs();
-    return { setUp: Boolean(p.bundle), unlocked: Boolean(await getClient()), email: p.email ?? "", server: p.server ?? "" };
+    return {
+      setUp: Boolean(p.header),
+      unlocked: Boolean(await getClient()),
+      syncOn: Boolean(p.server),
+      email: p.email ?? "",
+      server: p.server ?? "",
+    };
   },
 
-  async register({ server, email, password }) {
+  /** First run: create the vault in extension storage. No account or server. */
+  async create({ password }) {
     await ready;
-    if (!(await ensureHostPermission(server))) throw new Error("permission for this server was not granted");
-    const r = piry.register(email, password);
-    const reg = JSON.parse(r.registration);
-    await apiJson(server, null, "POST", "/v1/register", r.registration);
-    const login = await apiJson(server, null, "POST", "/v1/login", JSON.stringify({ email: reg.email, auth_key: reg.auth_key }));
-    await afterLogin(server, reg.email, { kdf: reg.kdf, salt: reg.salt }, login, r.takeClient());
+    if ((await prefs()).header) throw new Error("a vault already exists");
+    const r = piry.createLocalVault(password);
+    const c = r.takeClient();
+    await local.clear();
+    await local.set({ header: JSON.parse(r.header), cache: c.cache() });
+    await remember(c);
     return r.recoveryKey;
-  },
-
-  async login({ server, email, password }) {
-    await ready;
-    if (!(await ensureHostPermission(server))) throw new Error("permission for this server was not granted");
-    const e = email.trim().toLowerCase();
-    const prelogin = await apiJson(server, null, "POST", "/v1/prelogin", JSON.stringify({ email: e }));
-    const keys = piry.deriveLogin(password, JSON.stringify(prelogin));
-    const login = await apiJson(server, null, "POST", "/v1/login", JSON.stringify({ email: e, auth_key: keys.authKey() }));
-    await afterLogin(server, e, prelogin, login, keys.open(JSON.stringify(login.bundle), null));
-    keys.free();
   },
 
   async unlock({ password }) {
     await ready;
     const p = await prefs();
-    const keys = piry.deriveLogin(password, JSON.stringify(p.prelogin));
+    let c;
     try {
-      await remember(keys.open(JSON.stringify(p.bundle), p.cache ?? null));
+      c = piry.unlockLocal(JSON.stringify(p.header), password, p.cache ?? null);
     } catch {
       throw new Error("wrong password");
-    } finally {
-      keys.free();
     }
+    await remember(c);
+  },
+
+  /** Turn on sync with a new account holding this vault. Returns the new recovery key. */
+  async enableSyncNew({ server, email, password }) {
+    const c = await requireClient();
+    const p = await prefs();
+    if (p.server) throw new Error("sync is already on");
+    if (!(await ensureHostPermission(server))) throw new Error("permission for this server was not granted");
+    let s;
+    try {
+      s = JSON.parse(c.syncSignup(JSON.stringify(p.header), email, password));
+    } catch (e) {
+      throw new Error(String(e?.message).includes("decryption") ? "wrong master password" : e?.message);
+    }
+    const reg = JSON.parse(s.registration);
+    await apiJson(server, null, "POST", "/v1/register", s.registration);
+    const login = await apiJson(server, null, "POST", "/v1/login", JSON.stringify({ email: reg.email, auth_key: reg.auth_key }));
+    c.detachSync();
+    await local.set({ header: JSON.parse(s.header), server: server.replace(/\/+$/, ""), email: reg.email, token: login.token });
+    await save();
+    return s.recoveryKey;
+  },
+
+  /** Turn on sync by signing in to an existing account (also the first-run path). Returns items copied. */
+  async enableSyncExisting({ server, email, password }) {
+    await ready;
+    const p = await prefs();
+    if (p.server) throw new Error("sync is already on");
+    const old = await getClient();
+    if (p.header && !old) throw new Error("locked");
+    if (!(await ensureHostPermission(server))) throw new Error("permission for this server was not granted");
+    const e = email.trim().toLowerCase();
+    const prelogin = await apiJson(server, null, "POST", "/v1/prelogin", JSON.stringify({ email: e }));
+    const keys = piry.deriveLogin(password, JSON.stringify(prelogin));
+    const login = await apiJson(server, null, "POST", "/v1/login", JSON.stringify({ email: e, auth_key: keys.authKey() }));
+    const c = keys.open(JSON.stringify(login.bundle), null);
+    keys.free();
+    const copied = old ? c.mergeLocal(old) : 0;
+    const header = JSON.parse(piry.headerFromLogin(JSON.stringify(prelogin), JSON.stringify(login.bundle)));
+    await local.set({ header, server: server.replace(/\/+$/, ""), email: e, token: login.token });
+    if (old && old !== c) old.free();
+    client = null;
+    await remember(c);
+    await save();
+    return copied;
+  },
+
+  /** Stop syncing; the vault stays in this browser. */
+  async disableSync() {
+    const p = await prefs();
+    if (p.token) await apiCall(p.server, p.token, "POST", "/v1/logout", "{}").catch(() => {});
+    await local.remove(["server", "email", "token"]);
   },
 
   lock,
 
-  async logout() {
-    const p = await prefs();
-    if (p.token) await apiCall(p.server, p.token, "POST", "/v1/logout", "{}").catch(() => {});
+  /** Delete the vault from this browser. */
+  async erase() {
+    await handlers.disableSync();
     await lock();
     await local.clear();
   },
@@ -127,6 +177,7 @@ const handlers = {
   async sync() {
     const c = await requireClient();
     const p = await prefs();
+    if (!p.server) return [];
     const warnings = await sync(c, (m, path, body) => apiCall(p.server, p.token, m, path, body));
     await save();
     return warnings;

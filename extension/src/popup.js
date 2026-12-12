@@ -43,16 +43,38 @@ async function activeTab() {
 async function route() {
   const s = await send("status");
   if (!s.setUp) return setupView();
-  if (!s.unlocked) return lockedView(s.email);
-  return mainView();
+  if (!s.unlocked) return lockedView(s);
+  return mainView(s);
 }
 
+function recoveryView(key, note) {
+  app.replaceChildren(h("h2", { text: "Save your recovery key" }),
+    h("p", { text: note ?? "The only way back in if you forget your master password. Keep it offline. It will not be shown again." }),
+    h("pre", { text: key }), h("button", { onclick: route }, "I saved it"));
+}
+
+// First run: the vault lives in this browser. Sync is optional.
 function setupView() {
+  const pw = h("input", { placeholder: "Master password (12+ characters)", type: "password" });
+  const pw2 = h("input", { placeholder: "Repeat master password", type: "password" });
+  const create = async () => {
+    if (pw.value !== pw2.value) return toast("Passwords do not match");
+    const rk = await send("create", { password: pw.value });
+    pw.value = pw2.value = "";
+    recoveryView(rk);
+  };
+  app.replaceChildren(h("h2", { text: "Piry" }),
+    h("small", { text: "Your vault is stored encrypted in this browser. No account is needed. You can turn on sync later." }),
+    pw, pw2, h("button", { onclick: create }, "Create vault"),
+    h("button", { class: "ghost", onclick: () => syncView(true) }, "I already use Piry sync"));
+}
+
+/** Turn on sync. Host permission must be requested from a user gesture, so the popup asks first. */
+function syncView(firstRun) {
   const server = h("input", { placeholder: "Server URL (https://…)", type: "url" });
   const email = h("input", { placeholder: "Email", type: "email" });
-  const pw = h("input", { placeholder: "Master password (12+ characters)", type: "password" });
+  const pw = h("input", { placeholder: firstRun ? "Master password" : "Current master password", type: "password" });
   const go = (type) => async () => {
-    // Host permission must be requested from a user gesture, so the popup asks before the worker connects.
     let origin;
     try {
       origin = new URL(server.value).origin;
@@ -63,18 +85,41 @@ function setupView() {
     if (!(await chrome.permissions.request({ origins: [origin + "/*"] }))) return toast("Permission needed to reach the server");
     const r = await send(type, { server: server.value, email: email.value, password: pw.value });
     pw.value = "";
-    if (type === "register") {
-      return app.replaceChildren(h("h2", { text: "Save your recovery key" }),
-        h("p", { text: "The only way back in if you forget your master password. Keep it offline. It will not be shown again." }),
-        h("pre", { text: r }), h("button", { onclick: route }, "I saved it"));
-    }
+    if (type === "enableSyncNew") return recoveryView(r, "Sync is on. This new recovery key replaces the old one. Keep it offline. It will not be shown again.");
+    toast(r ? `Sync on. ${r} local item(s) added.` : "Sync on");
     route();
   };
-  app.replaceChildren(h("h2", { text: "Piry" }), server, email, pw,
-    h("button", { onclick: go("login") }, "Log in"), h("button", { class: "ghost", onclick: go("register") }, "Create account"));
+  app.replaceChildren(h("button", { class: "ghost", onclick: route }, "← Back"),
+    h("h2", { text: firstRun ? "Sign in to Piry sync" : "Turn on sync" }),
+    firstRun ? null : h("small", { text: "Signing in to an existing account adds this vault's items to it, and that account's master password is used from then on." }),
+    server, email, pw,
+    h("button", { onclick: go("enableSyncExisting") }, "Sign in to existing account"),
+    firstRun ? null : h("button", { class: "ghost", onclick: go("enableSyncNew") }, "Create sync account"));
 }
 
-function lockedView(email) {
+function settingsView(s) {
+  let armed = false;
+  const erase = h("button", { class: "ghost" }, "Erase vault from this browser");
+  erase.addEventListener("click", async () => {
+    if (!armed) {
+      armed = true;
+      erase.textContent = s.syncOn ? "Erase local copy?" : "Erase forever? No other copy exists";
+      return;
+    }
+    await send("erase");
+    route();
+  });
+  app.replaceChildren(h("button", { class: "ghost", onclick: route }, "← Back"),
+    h("h2", { text: "Settings" }),
+    h("h3", { text: "Sync" }),
+    s.syncOn ? h("small", { text: `On. Signed in as ${s.email}.` }) : h("small", { text: "Off. Your vault is only in this browser." }),
+    s.syncOn
+      ? h("button", { class: "ghost", onclick: async () => { await send("disableSync"); toast("Sync off"); route(); } }, "Turn off sync")
+      : h("button", { onclick: () => syncView(false) }, "Turn on sync"),
+    h("h3", { text: "This browser" }), erase);
+}
+
+function lockedView(s) {
   const pw = h("input", { placeholder: "Master password", type: "password" });
   const unlock = async () => {
     await send("unlock", { password: pw.value });
@@ -82,7 +127,7 @@ function lockedView(email) {
     route();
   };
   pw.addEventListener("keydown", (e) => e.key === "Enter" && unlock());
-  app.replaceChildren(h("h2", { text: "Piry is locked" }), h("small", { text: email }), pw, h("button", { onclick: unlock }, "Unlock"));
+  app.replaceChildren(h("h2", { text: "Piry is locked" }), h("small", { text: s.syncOn ? `Synced as ${s.email}` : "Local vault" }), pw, h("button", { onclick: unlock }, "Unlock"));
   pw.focus();
 }
 
@@ -92,7 +137,8 @@ function row(item, tab) {
     item.kind === "login" && tab ? h("button", { onclick: async () => { await send("fill", { id: item.id, tabId: tab.id }); window.close(); } }, "Fill") : null);
 }
 
-async function mainView() {
+async function mainView(status) {
+  status ??= await send("status");
   const tab = await activeTab();
   const matches = tab?.url ? await send("matches", { url: tab.url }) : [];
   let all = await send("list");
@@ -105,12 +151,13 @@ async function mainView() {
   search.addEventListener("input", render);
   app.replaceChildren(
     h("div", { class: "bar" }, search,
-      h("button", { class: "ghost", title: "Sync", onclick: async () => { const w = await send("sync"); if (w.length) toast("Warning: server sent older versions of some items"); all = await send("list"); render(); } }, "⟳"),
-      h("button", { class: "ghost", title: "Lock", onclick: async () => { await send("lock"); route(); } }, "Lock")),
+      status.syncOn ? h("button", { class: "ghost", title: "Sync", onclick: async () => { const w = await send("sync"); if (w.length) toast("Warning: server sent older versions of some items"); all = await send("list"); render(); } }, "⟳") : null,
+      h("button", { class: "ghost", title: "Lock", onclick: async () => { await send("lock"); route(); } }, "Lock"),
+      h("button", { class: "ghost", title: "Settings", onclick: () => settingsView(status) }, "⚙")),
     h("h3", { text: "This site" }),
     matches.length ? h("ul", {}, ...matches.map((i) => row(i, tab))) : h("small", { text: "No saved logins for this site." }),
     h("h3", { text: "All items" }), list,
-    h("button", { class: "ghost", onclick: () => newLoginView(tab) }, "New login"));
+    h("button", { class: "ghost", onclick: () => newLoginView(tab, status) }, "New login"));
   render();
   search.focus();
 }
@@ -130,21 +177,21 @@ async function detailView(id, tab) {
     else line(k, String(v));
   }
   if (it.notes) line("notes", it.notes);
-  app.replaceChildren(h("button", { class: "ghost", onclick: mainView }, "← Back"), h("h2", { text: it.name }), h("ul", {}, ...rows));
+  app.replaceChildren(h("button", { class: "ghost", onclick: () => mainView() }, "← Back"), h("h2", { text: it.name }), h("ul", {}, ...rows));
 }
 
-function newLoginView(tab) {
+function newLoginView(tab, status) {
   const name = h("input", { placeholder: "Name" });
   const user = h("input", { placeholder: "Username" });
   const pw = h("input", { placeholder: "Password", type: "password" });
   const uri = h("input", { placeholder: "Website", value: tab?.url?.startsWith("http") ? new URL(tab.url).origin : "" });
   name.value = tab?.url?.startsWith("http") ? new URL(tab.url).hostname : "";
   app.replaceChildren(
-    h("button", { class: "ghost", onclick: mainView }, "← Back"), name, user, pw, uri,
+    h("button", { class: "ghost", onclick: () => mainView() }, "← Back"), name, user, pw, uri,
     h("button", { class: "ghost", onclick: async () => { pw.value = await send("generate"); pw.type = "text"; } }, "Generate password"),
     h("button", { onclick: async () => {
       await send("save", { item: { type: "login", name: name.value || "Untitled", login: { username: user.value, password: pw.value, uris: uri.value ? [uri.value] : [] } } });
-      send("sync").catch(() => {});
+      if (status.syncOn) send("sync").catch(() => {});
       mainView();
     } }, "Save"));
 }
