@@ -1,6 +1,6 @@
 # Piry
 
-Piry is a zero-knowledge secrets manager. It stores logins (with TOTP), passphrases, cards, identities, notes and API keys. Everything is encrypted on your device before it leaves; the server only ever sees ciphertext.
+Piry is a zero-knowledge secrets manager. It stores logins (with TOTP), passphrases, cards, identities, notes and API keys. The vault lives on your device: the first run creates it with a master password, with no account or server. Sync is optional and can be turned on later in Settings; when it is, the server only ever sees ciphertext.
 
 Status: v0.1, pre-release. Not independently audited. Do not trust it with real secrets yet (see [docs/security-review.md](docs/security-review.md)).
 
@@ -19,7 +19,7 @@ Status: v0.1, pre-release. Not independently audited. Do not trust it with real 
 
 ## Crypto in one paragraph
 
-Your master password goes through Argon2id (64 MiB, t=3, p=4). HKDF-SHA256 splits the result into a login key (the server stores only its hash) and a key that wraps a random account key. A 256-bit recovery key, shown once at signup, wraps the same account key; there is no server-side recovery. Each item has its own key and is sealed with XChaCha20-Poly1305, with the item id bound into the associated data. Sharing uses X25519 sealed boxes. Only audited RustCrypto crates are used. Details: [docs/design.md](docs/design.md), [docs/threat-model.md](docs/threat-model.md).
+Your master password goes through Argon2id (64 MiB, t=3, p=4). HKDF-SHA256 splits the result into a login key (the server stores only its hash) and a key that wraps a random account key. A 256-bit recovery key, shown once when the vault is created (and again, rotated, when sync is turned on), wraps the same account key; nobody else can reset your password. Each item has its own key and is sealed with XChaCha20-Poly1305, with the item id bound into the associated data. Sharing uses X25519 sealed boxes. Only audited RustCrypto crates are used. Details: [docs/design.md](docs/design.md), [docs/threat-model.md](docs/threat-model.md).
 
 ## Build and test
 
