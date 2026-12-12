@@ -99,3 +99,39 @@ test("import, plaintext export and encrypted backup through the wasm build", { t
   assert.equal(fresh.restoreBackup(backup, "backup password 123"), 1);
   assert.throws(() => fresh.restoreBackup(backup, "wrong password 1234"), /decryption failed/);
 });
+
+test("local vault first, then opt-in sync: new account and merge into existing", { timeout: 120_000 }, async () => {
+  const password = "correct horse battery staple";
+
+  // A vault made with no server at all.
+  const created = piry.createLocalVault(password);
+  const header = created.header;
+  const local = created.takeClient();
+  const id = local.upsert(null, JSON.stringify({ type: "login", name: "Bank", login: { username: "me", password: "local-pw" } }));
+  const reopened = piry.unlockLocal(header, password, local.cache());
+  assert.equal(JSON.parse(reopened.get(id)).login.password, "local-pw");
+  assert.throws(() => piry.unlockLocal(header, "wrong password here", null), /decryption failed/);
+
+  // Turn on sync with a new account: the server accepts the local keys and the items upload.
+  const email = `local-${Date.now()}@example.com`;
+  const s = JSON.parse(reopened.syncSignup(header, email, password));
+  assert.notEqual(s.recoveryKey, created.recoveryKey);
+  await apiJson(server, null, "POST", "/v1/register", s.registration);
+  reopened.detachSync();
+  const session = await apiJson(server, null, "POST", "/v1/login", JSON.stringify({ email, auth_key: JSON.parse(s.registration).auth_key }));
+  await sync(reopened, (m, p, b) => apiCall(server, session.token, m, p, b));
+
+  // A second device signs in with the same master password and sees the local item.
+  const other = await login(email, password);
+  await sync(other.client, other.http);
+  assert.equal(JSON.parse(other.client.get(id)).login.password, "local-pw");
+
+  // A third device made its own local vault, then signs in to that account: its items merge in.
+  const third = piry.createLocalVault("another long password").takeClient();
+  third.upsert(null, JSON.stringify({ type: "note", name: "Wifi", notes: "router" }));
+  const joined = await login(email, password);
+  assert.equal(joined.client.mergeLocal(third), 1);
+  await sync(joined.client, joined.http);
+  await sync(other.client, other.http);
+  assert.deepEqual(JSON.parse(other.client.summaries()).map((x) => x.name).sort(), ["Bank", "Wifi"]);
+});
