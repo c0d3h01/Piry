@@ -77,3 +77,14 @@ A backup is Argon2id + XChaCha20-Poly1305 under a separate backup password, so i
 
 ## D25. Project renamed from Pity to Piry
 Renamed everywhere, including the HKDF/AEAD domain strings (`piry/v1/...`), the backup format id and the app ids (`app.piry`). Nothing was deployed or released yet, so no data needed migrating. The pinned key-derivation vectors were recomputed with the independent Python cross-check.
+
+## D26. Local vault first, sync is opt-in
+Harshal's ask: no login at startup; secrets are stored on the device by default. The first run on Android, desktop and the extension creates a local vault from a master password (Argon2id + XChaCha20-Poly1305 through the shared core, `core/src/local.rs`) and shows a recovery key. Unlock is offline, by password or (Android) biometrics. Settings has "Turn on sync" with two paths, plus "I already use Piry sync" on the first-run screen for a fresh device.
+- The local vault uses the same key hierarchy as a sync account, so creating a sync account uploads the vault as it is: no re-encryption, and the server still sees only ciphertext.
+- The device never stores `auth_key` or `recovery_auth`. Both let someone act on a server account (sign in, reset the password), so they are derived only at the moment sync is turned on.
+- Turning on sync with a new account rotates the recovery key. The server must store a hash of `recovery_auth`, and the old key may have been written down while the vault was local only; a fresh one keeps the server credential from ever depending on it. The UI says the old key stops working.
+- Signing in to an existing account from a device that has its own vault merges: the local vault's own items are copied into the account as new items (re-encrypted under its key), and that account's master password is used from then on. Biometric unlock is turned off when the account key changes. Duplicates are possible, consistent with D23.
+- Turning sync off signs out and keeps the vault on the device. "Erase vault" deletes it, and warns harder when sync is off because no other copy exists.
+- The recovery key resets the password offline only while sync is off. With sync on, a password change must go through the server so other devices keep working; that flow has no UI yet.
+- The extension has no recovery-key reset screen yet (Android and desktop do). Biometric unlock stays Android-only (D18).
+- Installs that were already signed in keep working: their stored prelogin params and bundle are turned into a local header on first launch.

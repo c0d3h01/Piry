@@ -49,6 +49,16 @@ Every AEAD output is `0x01 ‖ nonce (24 B) ‖ ciphertext ‖ tag (16 B)`, base
 ### 1.3 Recovery
 The recovery key is shown once at registration as 52 base32 characters in groups of four. To recover: the client derives `recovery_auth`, the server returns `wrapped_by_recovery` and a 10-minute recovery token, the client unwraps the account key and sets a new password. There is no server-side recovery.
 
+A local vault (§1.3.1) keeps `wrapped_by_recovery` in its header, so the recovery key also resets the password offline while sync is off.
+
+### 1.3.1 Local vault (primary mode)
+The first run creates the key hierarchy above on the device, with no account: random salt, Argon2id → `password_kek`, random `account_key` and X25519 pair, and a recovery key. The device stores a header `{version, kdf, salt, bundle, wrapped_by_recovery}` (`core/src/local.rs`) next to the item cache. Neither `auth_key` nor `recovery_auth` is stored, so a stolen header cannot sign in to or reset a sync account. Unlock refuses KDF params below the minimum, like prelogin.
+
+Turning on sync is opt-in (decisions.md D26):
+- **New sync account**: the client checks the master password against the header, derives `auth_key` from the stored salt, makes a new recovery key (rewrapping the account key) and registers the same `account_key`, keypair and wrapped values. Server state in the local cache is reset so every item uploads with `base_rev = 0`.
+- **Existing account**: normal prelogin and login. The local vault's own items are decrypted and re-encrypted under the account's key as new items (or the cache is reused if it is the same account), and the header is replaced by the account's params and bundle.
+- **Turning sync off** signs out and keeps the vault and cache on the device.
+
 ### 1.4 Prelogin and enumeration
 `prelogin(email)` returns the account's salt and KDF params. For an unknown email it returns a deterministic fake salt (`HMAC-SHA256(PRELOGIN_SECRET, email)[..16]`) with default params, so responses do not reveal whether an account exists.
 
@@ -116,7 +126,7 @@ Errors: `{"error": "<code>"}` with no echo of input values. Request bodies are c
 | macOS, Windows | Tauri 2 (Rust backend, web UI) | Direct Rust dependency |
 | Browser extension | Manifest V3, TypeScript | WebAssembly (`core/wasm`, wasm-bindgen) |
 
-Local storage on every client: the last sync response (ciphertext) plus the wrapped account key. Unlock = derive keys from the password, or release the account key from the OS keystore after biometrics.
+Every client starts with a local vault (§1.3.1) and works fully offline; sync is turned on from Settings. Local storage: the vault header (wrapped keys, salt, KDF params) plus the item cache (ciphertext), and when sync is on, the session token. Unlock = derive keys from the password with the header, or release the account key from the OS keystore after biometrics (Android).
 
 ## 7. Import, export, backups
 - Import parsers (core `import` module): Bitwarden JSON (unencrypted), Chrome CSV, Firefox CSV, 1Password CSV, LastPass CSV. Each maps to Piry items; unknown columns become custom fields.
