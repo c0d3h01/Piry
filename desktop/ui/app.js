@@ -199,6 +199,7 @@ function syncForm(pane, { firstRun = false } = {}) {
 
 function settingsView(pane, s) {
   clearInterval(totpTimer);
+  const erasePw = h("input", { type: "password", placeholder: "Master password" });
   pane.replaceChildren(
     h("h2", { text: "Settings" }),
     h("h3", { text: "Sync" }),
@@ -208,7 +209,8 @@ function settingsView(pane, s) {
       : h("div", {}, h("p", { text: "Off. Your vault is only on this computer." }),
         h("button", { onclick: () => syncForm(pane) }, "Turn on sync…")),
     h("h3", { text: "This computer" }),
-    confirmButton("Erase vault from this computer", s.syncOn ? "Erase local copy?" : "Erase forever? No copy exists elsewhere", async () => { await call("erase"); route(); }),
+    h("div", { class: "row" }, erasePw,
+      confirmButton("Erase vault from this computer", s.syncOn ? "Erase local copy?" : "Erase forever? No copy exists elsewhere", async () => { await call("erase", { password: erasePw.value }); erasePw.value = ""; route(); })),
   );
 }
 
@@ -340,6 +342,7 @@ function transferView(pane, refresh, syncOn) {
   const backupPw = h("input", { type: "password", placeholder: "Backup password (12+ characters)" });
   const restoreFile = h("input", { type: "file", accept: ".json" });
   const restorePw = h("input", { type: "password", placeholder: "Backup password" });
+  const masterPw = h("input", { type: "password", placeholder: "Master password" });
   const read = async (input) => {
     if (!input.files[0]) throw new Error(toast("Choose a file first"));
     return input.files[0].text();
@@ -360,7 +363,12 @@ function transferView(pane, refresh, syncOn) {
     h("div", { class: "row" }, h("button", { onclick: async () => after(await call("restore_backup", { data: await read(restoreFile), password: restorePw.value }), "Restored") }, "Restore")),
     h("h2", { text: "Plaintext export" }),
     h("p", { text: "Bitwarden-compatible JSON with every password readable. Only for moving to another manager." }),
-    confirmButton("Export plaintext to Downloads", "Unencrypted. Sure?", async () => toast(`Saved ${await call("export_to_downloads", { kind: "bitwarden" })}`)),
+    h("div", { class: "row" }, masterPw,
+      confirmButton("Export plaintext to Downloads", "Unencrypted. Sure?", async () => {
+        const path = await call("export_to_downloads", { kind: "bitwarden", password: masterPw.value });
+        masterPw.value = "";
+        toast(`Saved ${path}`);
+      })),
   );
 }
 

@@ -103,3 +103,7 @@ Every desktop command used to hold one mutex for its whole run, so a sync stuck 
 - The deadline (5 minutes) lives in Rust. Every command checks it first, a background thread checks it every 5 seconds, and the UI reports activity with a `touch` command at most every 10 seconds. The UI timer only brings up the lock screen.
 - Cost: while a network call is in flight after a lock, its copy of the keys stays in memory until the call returns. Argon2id work (unlock, recovery) still runs under the state lock, so "Lock" can wait about a second for it.
 - Reverse: hold the state mutex in each command again. PR5 is meant to move the sync loop into the core as a state machine, which would let the platform apply each step under the lock instead of using a copy.
+
+## D29. Desktop asks for the master password before erasing the vault or exporting plaintext
+An unlocked window was enough to delete a vault that may exist nowhere else, or to write every password to Downloads in plain text. Both now take the master password, checked with Argon2id against the stored header outside the state lock. Exports (plaintext and encrypted) are created new with mode 0600 on Unix and never overwrite an existing file. The extension and Android still ask for a second click only; PR8 brings them in line.
+- Reverse: drop the `check_password` calls in `App::erase` and `App::export`.

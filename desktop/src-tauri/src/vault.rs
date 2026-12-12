@@ -163,7 +163,7 @@ fn private_dir(dir: &Path) -> io::Result<()> {
 
 /// Write a new file only this user can read, and flush it to the disk.
 /// Fails if `path` exists, so it never changes the mode of someone else's file.
-pub fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
+fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut o = fs::OpenOptions::new();
     o.write(true).create_new(true);
     #[cfg(unix)]
@@ -425,7 +425,7 @@ impl Vault {
     }
 
     /// A separate copy of the unlocked client, for work done without the state lock.
-    pub fn client_copy(&self) -> Res<Client> {
+    fn client_copy(&self) -> Res<Client> {
         let c = self.client.as_ref().ok_or("locked")?;
         let bundle = &self.stored()?.header.bundle;
         Client::open_with_account_key(&c.account_key_for_keystore(), bundle, Some(&c.cache()))
@@ -671,9 +671,20 @@ impl App {
         Ok(())
     }
 
+    /// Check the master password without the state lock, since it runs Argon2id.
+    fn check_password(&self, password: &str) -> Res<()> {
+        let header = self.with(|v| v.stored().map(|s| s.header.clone()))?;
+        local::unlock(&header, password, None)
+            .map(drop)
+            .map_err(|e| unlock_err(e, WRONG_PASSWORD))
+    }
+
     /// Delete the vault from this machine (and sign out of sync if it was on).
-    pub fn erase(&self) -> Res<()> {
+    /// Asks for the master password, since nothing else stands between an
+    /// unlocked window and losing a vault that may exist nowhere else.
+    pub fn erase(&self, password: &str) -> Res<()> {
         let _w = self.writer();
+        self.check_password(password)?;
         let remote = self.with(|v| -> Res<_> {
             let remote = v.remote()?;
             for f in [VAULT_FILE, LEGACY_PREFS, LEGACY_CACHE] {
@@ -712,6 +723,34 @@ impl App {
             Some(&data),
         )?)?;
         Ok(id)
+    }
+
+    /// Write an export into `dir`, readable only by this user: "backup" is
+    /// encrypted with `password`; "bitwarden" is plaintext, so `password` must be
+    /// the master password. Returns the file's path.
+    pub fn export(&self, kind: &str, password: &str, dir: &Path) -> Res<PathBuf> {
+        if kind == "bitwarden" {
+            self.check_password(password)?;
+        }
+        let c = self.with(|v| v.client_copy())?;
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let (name, data) = match kind {
+            "backup" => (
+                format!("piry-backup-{secs}.json"),
+                c.create_backup(password).map_err(core_err)?,
+            ),
+            "bitwarden" => (
+                format!("piry-export-PLAINTEXT-{secs}.json"),
+                c.export_bitwarden(),
+            ),
+            _ => return Err("unknown export kind".into()),
+        };
+        let path = dir.join(name);
+        write_private(&path, data.as_bytes()).map_err(|_| "cannot write file".to_string())?;
+        Ok(path)
     }
 
     /// Lock if the deadline passed, even when no command arrives.
@@ -767,7 +806,7 @@ mod tests {
         assert!(!raw.contains("Router") && !raw.contains("hunter2"));
         let app = App::load(dir.path());
         assert_eq!(app.sync().unwrap_err(), "sync is off");
-        app.erase().unwrap();
+        app.erase("a brand new password").unwrap();
         assert_eq!(Vault::load(dir.path()).status()["setUp"], false);
     }
 
@@ -1070,5 +1109,49 @@ mod tests {
         v.touch(t0 + AUTO_LOCK * 3);
         v.expire(t0 + AUTO_LOCK * 3);
         assert_eq!(v.status()["unlocked"], false, "activity does not unlock");
+    }
+
+    #[test]
+    fn erase_needs_the_master_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::load(dir.path());
+        app.write(|v| v.create(PW)).unwrap();
+        assert_eq!(app.erase("not the password!").unwrap_err(), WRONG_PASSWORD);
+        assert!(dir.path().join(VAULT_FILE).exists());
+        assert_eq!(app.with(|v| v.status())["setUp"], true);
+
+        app.erase(PW).unwrap();
+        assert!(files(dir.path()).is_empty());
+        assert_eq!(app.with(|v| v.status())["setUp"], false);
+    }
+
+    #[test]
+    fn plaintext_export_needs_the_master_password_and_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let downloads = tempfile::tempdir().unwrap();
+        let app = App::load(dir.path());
+        app.write(|v| v.create(PW)).unwrap();
+        app.write(|v| {
+            v.client()?
+                .upsert(None, None, &note("Bank"))
+                .map_err(core_err)?;
+            v.save()
+        })
+        .unwrap();
+        let err = app.export("bitwarden", "not the password!", downloads.path());
+        assert_eq!(err.unwrap_err(), WRONG_PASSWORD);
+        assert!(files(downloads.path()).is_empty());
+
+        let plain = app.export("bitwarden", PW, downloads.path()).unwrap();
+        assert!(fs::read_to_string(&plain).unwrap().contains("Bank"));
+        let backup = app.export("backup", "a long backup password", downloads.path());
+        #[cfg(unix)]
+        for path in [plain, backup.unwrap()] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
     }
 }

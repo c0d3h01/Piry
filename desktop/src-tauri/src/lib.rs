@@ -66,8 +66,8 @@ fn lock(s: State<App>) {
 }
 
 #[tauri::command(async)]
-fn erase(s: State<App>) -> Res<()> {
-    s.erase()
+fn erase(s: State<App>, password: String) -> Res<()> {
+    s.erase(&password)
 }
 
 #[tauri::command(async)]
@@ -130,38 +130,20 @@ fn restore_backup(s: State<App>, data: String, password: String) -> Res<usize> {
 }
 
 /// Write an export to the Downloads folder (no fs plugin is exposed to the webview).
-/// `kind` picks the content: "backup" (encrypted, needs `password`) or "bitwarden" (plaintext).
+/// `kind` picks the content: "backup" is encrypted with `password`, the backup
+/// password; "bitwarden" is plaintext and `password` must be the master password.
 #[tauri::command(async)]
 fn export_to_downloads(
     app: tauri::AppHandle,
     s: State<App>,
     kind: String,
-    password: Option<String>,
+    password: String,
 ) -> Res<String> {
-    let c = s.with(|v| v.client_copy())?;
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let (name, data) = match kind.as_str() {
-        "backup" => (
-            format!("piry-backup-{secs}.json"),
-            c.create_backup(password.as_deref().unwrap_or(""))
-                .map_err(|e| e.to_string())?,
-        ),
-        "bitwarden" => (
-            format!("piry-export-PLAINTEXT-{secs}.json"),
-            c.export_bitwarden(),
-        ),
-        _ => return Err("unknown export kind".to_string()),
-    };
     let dir = app
         .path()
         .download_dir()
         .map_err(|_| "no Downloads folder".to_string())?;
-    let path = dir.join(name);
-    std::fs::write(&path, data).map_err(|_| "cannot write file".to_string())?;
-    Ok(path.display().to_string())
+    Ok(s.export(&kind, &password, &dir)?.display().to_string())
 }
 
 #[tauri::command(async)]
