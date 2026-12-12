@@ -67,6 +67,18 @@ describe("accounts", () => {
     expect(bad.data).toEqual({ error: "invalid_field", field: "public_key" });
   });
 
+  it("caps registrations per IP", async () => {
+    const reg = (i: number) =>
+      exports.default.fetch("https://api.test/v1/register", {
+        method: "POST",
+        headers: { "cf-connecting-ip": "203.0.113.9", "content-type": "application/json" },
+        body: JSON.stringify({ email: `ip${i}@example.com`, kdf: KDF, salt: rand(16), auth_key: rand(32), recovery_auth: rand(32),
+          wrapped_by_password: rand(73), wrapped_by_recovery: rand(73), public_key: rand(32), wrapped_private_key: rand(73) }),
+      });
+    for (let i = 0; i < 10; i++) expect((await reg(i)).status).toBe(201);
+    expect((await reg(10)).status).toBe(429);
+  });
+
   it("rejects wrong credentials and rate limits", async () => {
     await newAccount("rl@example.com");
     for (let i = 0; i < 10; i++) {

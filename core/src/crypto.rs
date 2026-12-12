@@ -85,7 +85,7 @@ impl KdfParams {
         let ok = self.m >= Self::MIN.m
             && self.t >= Self::MIN.t
             && self.p >= Self::MIN.p
-            && self.m <= 4 * 1024 * 1024
+            && self.m <= 1024 * 1024
             && self.t <= 100
             && self.p <= 64;
         if ok {
@@ -198,6 +198,13 @@ impl KeyPair {
             secret: Key(sk.to_bytes()),
         }
     }
+}
+
+/// X25519 public key for a secret key.
+pub fn public_from_secret(secret: &Key) -> [u8; 32] {
+    *crypto_box::SecretKey::from(*secret.as_bytes())
+        .public_key()
+        .as_bytes()
 }
 
 /// Anonymous sealed box (libsodium `crypto_box_seal`) to a recipient's X25519 public key.

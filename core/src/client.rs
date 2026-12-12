@@ -84,9 +84,7 @@ impl Client {
             &crate::crypto::unb64(&bundle.wrapped_private_key)?,
             b"pity/v1/private-key",
         )?;
-        let public_key = crate::crypto::unb64(&bundle.public_key)?
-            .try_into()
-            .map_err(|_| Error::Format)?;
+        let public_key = account::checked_public_key(&private_key, bundle)?;
         Self::from_keys(
             Unlocked {
                 account_key,

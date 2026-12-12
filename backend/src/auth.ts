@@ -26,7 +26,7 @@ function kdf(o: Body) {
     (k.m as number) >= MIN_KDF.m &&
     (k.t as number) >= MIN_KDF.t &&
     (k.p as number) >= MIN_KDF.p &&
-    (k.m as number) <= 4 * 1024 * 1024 &&
+    (k.m as number) <= 1024 * 1024 &&
     (k.t as number) <= 100 &&
     (k.p as number) <= 64;
   if (!ok) throw new HttpError(400, "invalid_field", { field: "kdf" });
@@ -48,7 +48,18 @@ export async function prelogin(req: Request, env: Env) {
   return json({ kdf: DEFAULT_KDF, salt: await fakeSalt(env, e) });
 }
 
+const MAX_REGISTRATIONS_PER_IP = 10;
+
 export async function register(req: Request, env: Env) {
+  // Cap account creation per client IP (CF-Connecting-IP is set by Cloudflare's edge).
+  // Local dev and tests have no such header and are not limited.
+  const ip = req.headers.get("cf-connecting-ip");
+  if (ip) {
+    const ipKey = `register:${ip}`;
+    const row = await env.DB.prepare("SELECT window_start, count FROM login_attempts WHERE key = ?").bind(ipKey).first<{ window_start: number; count: number }>();
+    if (row && row.window_start > now() - FAILURE_WINDOW && row.count >= MAX_REGISTRATIONS_PER_IP) throw new HttpError(429, "rate_limited");
+    await recordFailure(env, ipKey);
+  }
   const b = await readJson(req);
   const e = email(b);
   const accountId = crypto.randomUUID();
@@ -98,6 +109,8 @@ async function recordFailure(env: Env, key: string) {
 }
 
 async function issueToken(env: Env, accountId: string, kind: Caller["kind"]) {
+  // Opportunistic cleanup so expired sessions do not pile up.
+  await env.DB.prepare("DELETE FROM sessions WHERE account_id = ? AND expires_at < ?").bind(accountId, now()).run();
   const token = randomToken();
   const ttl = kind === "session" ? SESSION_TTL : RECOVERY_TTL;
   await env.DB.prepare("INSERT INTO sessions (token_hash, account_id, kind, expires_at) VALUES (?,?,?,?)")
