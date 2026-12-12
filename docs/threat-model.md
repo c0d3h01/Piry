@@ -22,8 +22,9 @@
 - Active malicious server can:
   - Withhold or roll back items (serve an older revision). **Not prevented** in v1. Clients detect a revision going backwards for a cached item and warn.
   - Swap ciphertext between items or accounts. **Prevented**: the item id is bound into the AEAD associated data, so a moved ciphertext fails to decrypt.
-  - Substitute a recipient's public key when sharing (MITM). **Mitigated, not prevented**: clients show a key fingerprint that users can compare out of band. Trust-on-first-use pinning of fingerprints is stored client side.
-  - Inject a fake share. Sealed boxes are anonymous, so the server can create a share the user did not ask for. **Mitigated**: shares must be accepted in the UI, and the inviter is shown. Data is only at risk if the user then moves items into it.
+  - Substitute a recipient's public key when sharing (MITM). **Mitigated, not prevented**: clients show a key fingerprint that users can compare out of band. Fingerprint pinning (trust on first use) is planned but not built yet (docs/security-review.md, open item 2).
+  - Substitute the user's own public key in their account bundle. **Prevented**: clients recompute the public key from the decrypted private key and refuse a mismatch.
+  - Inject a fake share. Sealed boxes are anonymous, so the server can create a share the user did not ask for. **Mitigated by design**: shares must be accepted in the UI, and the inviter is shown (sharing UI is not built yet). Data is only at risk if the user then moves items into it.
   - Serve a malicious web client. **Not applicable**: there is no web vault. All clients are installed apps or extensions.
 
 ### A2. Network attacker
