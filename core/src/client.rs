@@ -10,19 +10,6 @@ use crate::item::{Item, ItemKind};
 use crate::sync::{PullReport, PushOp, RemoteItem, SyncResponse, Vault};
 use crate::Error;
 
-/// Blocking HTTP call: `(method, path, body) -> (status, body)`.
-pub type Http<'a, E> = dyn FnMut(&str, &str, Option<&str>) -> Result<(u16, String), E> + 'a;
-
-#[derive(Debug, thiserror::Error)]
-pub enum SyncError<E> {
-    #[error("transport error")]
-    Transport(E),
-    #[error("server answered {0}")]
-    Status(u16),
-    #[error(transparent)]
-    Core(Error),
-}
-
 /// Response of `POST /v1/prelogin`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Prelogin {
@@ -155,52 +142,6 @@ impl Client {
         current: RemoteItem,
     ) -> Result<Option<String>, Error> {
         self.vault.resolve_conflict(&self.keys, id, current)
-    }
-
-    /// Full sync round over a blocking HTTP function `http(method, path, body) -> (status, body)`.
-    /// Pull, push pending edits (resolving 409s into conflict copies), push those copies, pull again.
-    /// Returns ids whose revision went backwards (possible server rollback).
-    pub fn sync<E>(&mut self, http: &mut Http<'_, E>) -> Result<Vec<String>, SyncError<E>> {
-        let pull = |c: &mut Client, http: &mut Http<'_, E>| {
-            let (status, body) = http("GET", &format!("/v1/sync?since={}", c.cursor()), None)
-                .map_err(SyncError::Transport)?;
-            if status != 200 {
-                return Err(SyncError::Status(status));
-            }
-            let resp: SyncResponse =
-                serde_json::from_str(&body).map_err(|_| SyncError::Core(Error::Format))?;
-            Ok(c.apply_pull(resp).rollback_suspected)
-        };
-        let mut warnings = pull(self, http)?;
-        for _ in 0..2 {
-            for (id, op) in self.push_ops() {
-                let method = if op.deleted { "DELETE" } else { "PUT" };
-                let body = serde_json::to_string(&op).expect("PushOp serializes");
-                let (status, resp) = http(method, &format!("/v1/items/{id}"), Some(&body))
-                    .map_err(SyncError::Transport)?;
-                match status {
-                    200 => {
-                        let v: serde_json::Value = serde_json::from_str(&resp)
-                            .map_err(|_| SyncError::Core(Error::Format))?;
-                        self.ack_push(
-                            &id,
-                            v["rev"].as_i64().ok_or(SyncError::Core(Error::Format))?,
-                        );
-                    }
-                    409 => {
-                        let v: serde_json::Value = serde_json::from_str(&resp)
-                            .map_err(|_| SyncError::Core(Error::Format))?;
-                        let current: RemoteItem = serde_json::from_value(v["current"].clone())
-                            .map_err(|_| SyncError::Core(Error::Format))?;
-                        self.resolve_conflict(&id, current)
-                            .map_err(SyncError::Core)?;
-                    }
-                    s => return Err(SyncError::Status(s)),
-                }
-            }
-        }
-        warnings.extend(pull(self, http)?);
-        Ok(warnings)
     }
 
     /// True when both clients hold the same account key (same vault or account).
@@ -411,42 +352,6 @@ mod tests {
             "androidapp://com.example",
             "https://example.com"
         ));
-    }
-
-    #[test]
-    fn sync_driver_against_fake_http() {
-        use std::collections::BTreeMap;
-        let mut c = Client {
-            keys: Unlocked::generate(),
-            vault: Vault::default(),
-        };
-        let id = c
-            .upsert(None, None, &Item::new(ItemKind::Note, "n"))
-            .unwrap();
-        let mut rev = 0i64;
-        let mut store: BTreeMap<String, serde_json::Value> = BTreeMap::new();
-        let mut http = |m: &str, p: &str, body: Option<&str>| -> Result<(u16, String), ()> {
-            if m == "GET" {
-                let items: Vec<_> = store.values().cloned().collect();
-                return Ok((
-                    200,
-                    serde_json::json!({"cursor": rev, "items": items, "shares": []}).to_string(),
-                ));
-            }
-            let op: serde_json::Value = serde_json::from_str(body.unwrap()).unwrap();
-            let item_id = p.rsplit('/').next().unwrap().to_string();
-            rev += 1;
-            store.insert(
-                item_id.clone(),
-                serde_json::json!({"id": item_id, "rev": rev, "deleted": false,
-                "wrapped_key": op["wrapped_key"], "ciphertext": op["ciphertext"]}),
-            );
-            Ok((200, serde_json::json!({"rev": rev}).to_string()))
-        };
-        assert!(c.sync(&mut http).unwrap().is_empty());
-        assert!(c.push_ops().is_empty());
-        assert_eq!(c.cursor(), 1);
-        assert_eq!(c.get(&id).unwrap().name, "n");
     }
 
     #[test]

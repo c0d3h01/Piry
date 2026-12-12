@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use piry_core::account::AccountBundle;
-use piry_core::client::{self, Client, Prelogin};
+use piry_core::client::Client;
+use piry_core::flow::{self, Request, RunError, SignInFlow, SignUpFlow, SyncFlow};
 use piry_core::local::{self, LocalHeader};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -258,6 +258,19 @@ fn http(
     Ok((status, text))
 }
 
+/// Send a request a core flow named.
+fn send(server: &str, token: Option<&str>, req: &Request) -> Res<(u16, String)> {
+    let body = req.body.as_deref().map(String::as_str);
+    http(server, token, req.method, &req.path, body)
+}
+
+fn run_err(e: RunError<String>) -> String {
+    match e {
+        RunError::Transport(e) => e,
+        RunError::Flow(e) => e.to_string(),
+    }
+}
+
 fn ok_json(r: (u16, String)) -> Res<Value> {
     let v: Value = serde_json::from_str(&r.1).unwrap_or(Value::Null);
     if r.0 >= 400 {
@@ -480,16 +493,12 @@ impl Remote {
     }
 }
 
-fn store_token(email: &str, login: &Value) -> Res<String> {
-    let token = login["token"]
-        .as_str()
-        .ok_or("bad server response")?
-        .to_string();
+fn store_token(email: &str, token: &str) -> String {
     // shortcut: if the OS keychain is unavailable the token lives in memory only, so sync needs a fresh sign-in after restart.
     if let Some(e) = keychain(email) {
-        let _ = e.set_password(&token);
+        let _ = e.set_password(token);
     }
-    Ok(token)
+    token.to_string()
 }
 
 /// The vault shared by the Tauri commands, behind two locks:
@@ -539,12 +548,12 @@ impl App {
             Ok((v.remote()?, v.client_copy()?))
         })?;
         let token = remote.token().ok_or("signed out: turn sync on again")?;
-        let server = remote.server;
-        let mut call = |m: &str, p: &str, b: Option<&str>| http(&server, Some(&token), m, p, b);
-        let result = copy.sync(&mut call).map_err(|e| match e {
-            piry_core::client::SyncError::Transport(s) => s,
-            other => other.to_string(),
-        });
+        let mut f = SyncFlow::new();
+        let result = flow::run(
+            |r| f.next(&mut copy, r),
+            |req| send(&remote.server, Some(&token), req),
+        )
+        .map_err(run_err);
         // Keep what the server accepted even if a later request failed, so the
         // next sync does not send it again and turn it into a conflict copy.
         self.with(|v| {
@@ -564,33 +573,22 @@ impl App {
             }
             Ok((v.stored()?.header.clone(), v.client_copy()?))
         })?;
-        let s = local::sync_signup(&copy, &header, email, password).map_err(|e| match e {
+        let mut f = SignUpFlow::new(&copy, &header, email, password).map_err(|e| match e {
             piry_core::Error::Decrypt => "wrong master password".to_string(),
             other => other.to_string(),
         })?;
-        let body = serde_json::to_string(&s.registration).expect("registration serializes");
-        ok_json(http(server, None, "POST", "/v1/register", Some(&body))?)?;
-        let login = ok_json(http(
-            server,
-            None,
-            "POST",
-            "/v1/login",
-            Some(
-                &json!({"email": s.registration.email, "auth_key": s.registration.auth_key})
-                    .to_string(),
-            ),
-        )?)?;
-        let token = store_token(&s.registration.email, &login)?;
-        copy.detach_sync();
+        let up =
+            flow::run(|r| f.next(&mut copy, r), |req| send(server, None, req)).map_err(run_err)?;
+        let token = store_token(&up.account.email, &up.account.token);
         self.with(|v| {
             let stored = v.stored_mut()?;
-            stored.header = s.header;
+            stored.header = up.account.header;
             stored.server = server.trim_end_matches('/').into();
-            stored.email = s.registration.email.clone();
+            stored.email = up.account.email;
             v.token = Some(token);
             v.finish(copy)
         })?;
-        Ok(s.recovery_key)
+        Ok(up.recovery_key)
     }
 
     /// Turn on sync by signing in to an existing account. On first run this is the
@@ -608,35 +606,20 @@ impl App {
                 Disk::Damaged(d) => Err(d.message().into()),
             }
         })?;
-        let email = piry_core::account::normalize_email(email);
-        let prelogin = ok_json(http(
-            server,
-            None,
-            "POST",
-            "/v1/prelogin",
-            Some(&json!({"email": email}).to_string()),
-        )?)?;
-        let p: Prelogin = serde_json::from_value(prelogin).map_err(|_| "bad server response")?;
-        let keys = client::derive_login(password, &p).map_err(core_err)?;
-        let login = ok_json(http(
-            server,
-            None,
-            "POST",
-            "/v1/login",
-            Some(&json!({"email": email, "auth_key": keys.auth_key.to_b64()}).to_string()),
-        )?)?;
-        let bundle: AccountBundle =
-            serde_json::from_value(login["bundle"].clone()).map_err(|_| "bad server response")?;
-        let mut c = Client::open(&keys.kek, &bundle, None).map_err(core_err)?;
+        let mut f = SignInFlow::new(email, password);
+        let flow::SignedIn {
+            account,
+            client: mut c,
+        } = flow::run(|r| f.next(r), |req| send(server, None, req)).map_err(run_err)?;
         let copied = match &local {
             Some(old) => c.merge_local(old).map_err(core_err)?,
             None => 0,
         };
-        let token = store_token(&email, &login)?;
+        let token = store_token(&account.email, &account.token);
         let stored = Stored {
-            header: LocalHeader::from_login(&p, bundle),
+            header: account.header,
             server: server.trim_end_matches('/').into(),
-            email,
+            email: account.email,
             cache: Some(c.cache()),
         };
         self.with(|v| {
