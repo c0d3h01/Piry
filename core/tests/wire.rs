@@ -202,7 +202,7 @@ fn sync_rounds_send_the_pinned_requests() {
         ]
     );
     assert_eq!(names(&b), ["X from A", "X from B (conflict)"]);
-    assert!(b.push_ops().is_empty());
+    assert!(b.vault.push_ops().is_empty());
 
     // A delete is a DELETE with the item's revision and no ciphertext.
     let copy = b
@@ -258,7 +258,7 @@ fn a_refused_request_ends_the_round_and_keeps_what_was_accepted() {
     s.refuse = Some(("PUT /v1/items/item2", 403));
     assert_eq!(sync(&mut a, &mut s).unwrap_err(), "refused");
     assert_eq!(s.take_log().len(), 3);
-    let pending: Vec<_> = a.push_ops().into_iter().map(|(id, _)| id).collect();
+    let pending: Vec<_> = a.vault.push_ops().into_iter().map(|(id, _)| id).collect();
     assert_eq!(pending, std::slice::from_ref(&late));
     assert_eq!(s.ids, [early, late]);
 

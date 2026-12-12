@@ -1,5 +1,6 @@
-//! The one API every platform binding wraps: an unlocked vault plus sync steps.
-//! Platforms do I/O (HTTP, disk, keystore); this type does everything else.
+//! The one API every platform binding wraps: an unlocked vault. The flows in
+//! `flow.rs` drive its conversation with the sync server.
+//! Platforms do I/O (HTTP, disk, keystore); the core does everything else.
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -7,7 +8,7 @@ use zeroize::Zeroizing;
 use crate::account::{self, AccountBundle, Unlocked};
 use crate::crypto::{KdfParams, Key};
 use crate::item::{Item, ItemKind};
-use crate::sync::{PullReport, PushOp, RemoteItem, SyncResponse, Vault};
+use crate::sync::{RemoteItem, Vault};
 use crate::Error;
 
 /// Response of `POST /v1/prelogin`.
@@ -27,12 +28,6 @@ pub struct Summary {
     pub share_id: Option<String>,
     pub favorite: bool,
     pub has_totp: bool,
-}
-
-/// First login step: derive keys from the password and the server's prelogin answer.
-/// Send `auth_key` to `/v1/login`, then call [`Client::open`] with `kek` and the returned bundle.
-pub fn derive_login(password: &str, prelogin: &Prelogin) -> Result<account::PasswordKeys, Error> {
-    account::derive_password_keys_checked(password, &prelogin.salt, prelogin.kdf)
 }
 
 pub struct Client {
@@ -120,23 +115,7 @@ impl Client {
         self.vault.move_item(&self.keys, id, Some(share_id))
     }
 
-    pub fn cursor(&self) -> i64 {
-        self.vault.cursor
-    }
-
-    pub fn apply_pull(&mut self, resp: SyncResponse) -> PullReport {
-        self.vault.apply_pull(resp)
-    }
-
-    pub fn push_ops(&self) -> Vec<(String, PushOp)> {
-        self.vault.push_ops()
-    }
-
-    pub fn ack_push(&mut self, id: &str, rev: i64) {
-        self.vault.ack_push(id, rev)
-    }
-
-    pub fn resolve_conflict(
+    pub(crate) fn resolve_conflict(
         &mut self,
         id: &str,
         current: RemoteItem,
@@ -168,12 +147,6 @@ impl Client {
             .filter_map(|(id, _)| local.get(&id).ok())
             .collect();
         self.add_all(&own)
-    }
-
-    /// Drop all server state (cursor, revisions, shares) and keep own items as
-    /// unsynced edits, so they upload to a new account.
-    pub fn detach_sync(&mut self) {
-        self.vault.detach();
     }
 
     /// Import an export file from another manager as new items. Returns how many were added.

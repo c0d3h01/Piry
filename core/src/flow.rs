@@ -198,18 +198,18 @@ impl SyncFlow {
                     return Err(refused(r));
                 }
                 let resp: SyncResponse = serde_json::from_str(r.body).map_err(|_| Error::Format)?;
-                let report = client.apply_pull(resp);
+                let report = client.vault.apply_pull(resp);
                 self.rollback_suspected.extend(report.rollback_suspected);
                 if last {
                     return Ok(Step::Done(std::mem::take(&mut self.rollback_suspected)));
                 }
-                Ok(self.push(client, 0, client.push_ops().into()))
+                Ok(self.push(client, 0, client.vault.push_ops().into()))
             }
             (SyncStage::Push { pass, sent, queue }, Some(r)) => {
                 match r.status {
                     200 => {
                         let rev = body(r)["rev"].as_i64().ok_or(Error::Format)?;
-                        client.ack_push(&sent, rev);
+                        client.vault.ack_push(&sent, rev);
                     }
                     409 => {
                         let current: RemoteItem = field(&body(r), "current")?;
@@ -225,7 +225,10 @@ impl SyncFlow {
 
     fn pull(&mut self, client: &Client, last: bool) -> Step<Vec<String>> {
         self.stage = SyncStage::Pull { last };
-        Step::Send(Request::get(format!("/v1/sync?since={}", client.cursor())))
+        Step::Send(Request::get(format!(
+            "/v1/sync?since={}",
+            client.vault.cursor
+        )))
     }
 
     /// Send the next op of this pass, or start the next pass, or the last pull.
@@ -250,7 +253,7 @@ impl SyncFlow {
                 return self.pull(client, true);
             }
             pass = 1;
-            queue = client.push_ops().into();
+            queue = client.vault.push_ops().into();
         }
     }
 }
@@ -321,7 +324,7 @@ impl SignUpFlow {
             }
             (SignUpStage::Login, Some(r)) => {
                 let token: String = field(&accepted(r)?, "token")?;
-                client.detach_sync();
+                client.vault.detach();
                 Ok(Step::Done(SignedUp {
                     account: SyncAccount {
                         header: self.header.clone(),

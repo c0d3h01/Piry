@@ -58,7 +58,7 @@ impl LocalHeader {
 
 /// Body for `POST /v1/register` built from a local vault, plus the updated header
 /// and the new recovery key to show once.
-pub struct SyncSignup {
+pub(crate) struct SyncSignup {
     pub registration: Registration,
     pub header: LocalHeader,
     pub recovery_key: String,
@@ -155,10 +155,9 @@ fn change_password_with(
 /// The master password must be the vault's current one: it is checked against the
 /// header, then used to derive the server login key with the stored salt. A new
 /// recovery key is made, because the server must store its hash and the old one
-/// may have been written down next to a local-only vault. Nothing changes until
-/// the platform stores the returned header; once the server accepts the
-/// registration, call [`Client::detach_sync`] so every local item uploads.
-pub fn sync_signup(
+/// may have been written down next to a local-only vault. Nothing changes here:
+/// [`crate::flow::SignUpFlow`] registers it and resets the client's server state.
+pub(crate) fn sync_signup(
     client: &Client,
     header: &LocalHeader,
     email: &str,
@@ -256,13 +255,13 @@ mod tests {
     fn sync_signup_registers_the_same_vault() {
         let (mut c, h, old_rk) = create_with(PW, FAST).unwrap();
         let id = c.upsert(None, None, &note("Wifi")).unwrap();
-        c.ack_push(&id, 3); // pretend an earlier server saw it
+        c.vault.ack_push(&id, 3); // pretend an earlier server saw it
         assert!(matches!(
             sync_signup(&c, &h, "a@b.c", "wrong password!!"),
             Err(Error::Decrypt)
         ));
         let s = sync_signup(&c, &h, " A@B.c ", PW).unwrap();
-        c.detach_sync();
+        c.vault.detach();
         assert_eq!(s.registration.email, "a@b.c");
         assert_ne!(s.recovery_key, old_rk);
         // The server login derives the same keys from the stored salt.
@@ -273,10 +272,10 @@ mod tests {
         assert!(unlock_with_recovery(&s.header, &s.recovery_key, None).is_ok());
         assert!(unlock_with_recovery(&s.header, &old_rk, None).is_err());
         // Every own item is pending upload from rev 0.
-        let ops = c.push_ops();
+        let ops = c.vault.push_ops();
         assert_eq!(ops.len(), 1);
         assert_eq!(ops[0].1.base_rev, 0);
-        assert_eq!(c.cursor(), 0);
+        assert_eq!(c.vault.cursor, 0);
     }
 
     #[test]
