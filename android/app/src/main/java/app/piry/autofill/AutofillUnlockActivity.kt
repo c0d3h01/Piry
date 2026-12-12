@@ -1,4 +1,4 @@
-package app.pity.autofill
+package app.piry.autofill
 
 import android.app.assist.AssistStructure
 import android.content.Intent
@@ -16,7 +16,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
-import app.pity.Vault
+import app.piry.Vault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -34,7 +34,7 @@ class AutofillUnlockActivity : FragmentActivity() {
                     val scope = rememberCoroutineScope()
                     LaunchedEffect(Unit) { if (Vault.biometricEnabled) bio() }
                     Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Unlock Pity to fill", style = MaterialTheme.typography.titleLarge)
+                        Text("Unlock Piry to fill", style = MaterialTheme.typography.titleLarge)
                         OutlinedTextField(password, { password = it }, label = { Text("Master password") }, singleLine = true,
                             visualTransformation = PasswordVisualTransformation())
                         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -60,7 +60,7 @@ class AutofillUnlockActivity : FragmentActivity() {
                 if (Vault.isUnlocked) finishWithDatasets()
             }
         }).authenticate(
-            BiometricPrompt.PromptInfo.Builder().setTitle("Unlock Pity").setNegativeButtonText("Use password")
+            BiometricPrompt.PromptInfo.Builder().setTitle("Unlock Piry").setNegativeButtonText("Use password")
                 .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG).build(),
             BiometricPrompt.CryptoObject(cipher),
         )
@@ -71,7 +71,7 @@ class AutofillUnlockActivity : FragmentActivity() {
         val structure: AssistStructure? = intent.getParcelableExtra(AutofillManager.EXTRA_ASSIST_STRUCTURE)
         val form = structure?.let { AutofillParser.parse(it) }
         val client = Vault.client
-        val response = if (form != null && client != null) PityAutofillService.buildResponse(this, client, form) else null
+        val response = if (form != null && client != null) PiryAutofillService.buildResponse(this, client, form) else null
         setResult(RESULT_OK, Intent().putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, response))
         finish()
     }

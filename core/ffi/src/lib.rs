@@ -1,33 +1,33 @@
-//! UniFFI surface over `pity_core::client`. Complex values cross as JSON so the
+//! UniFFI surface over `piry_core::client`. Complex values cross as JSON so the
 //! FFI stays small; keys and KEKs never cross except the account key for
-//! keystore wrapping (see `PityClient::account_key_for_keystore`).
+//! keystore wrapping (see `PiryClient::account_key_for_keystore`).
 #![forbid(unsafe_code)]
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use pity_core::account::{AccountBundle, PasswordKeys};
-use pity_core::client::{self, Client, Prelogin};
-use pity_core::item::Item;
-use pity_core::sync::{RemoteItem, SyncResponse};
+use piry_core::account::{AccountBundle, PasswordKeys};
+use piry_core::client::{self, Client, Prelogin};
+use piry_core::item::Item;
+use piry_core::sync::{RemoteItem, SyncResponse};
 
 uniffi::setup_scaffolding!();
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
-pub enum PityError {
+pub enum PiryError {
     #[error("{reason}")]
     Core { reason: String },
 }
 
-impl From<pity_core::Error> for PityError {
-    fn from(e: pity_core::Error) -> Self {
-        PityError::Core {
+impl From<piry_core::Error> for PiryError {
+    fn from(e: piry_core::Error) -> Self {
+        PiryError::Core {
             reason: e.to_string(),
         }
     }
 }
 
-fn parse<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, PityError> {
-    serde_json::from_str(s).map_err(|_| pity_core::Error::Format.into())
+fn parse<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, PiryError> {
+    serde_json::from_str(s).map_err(|_| piry_core::Error::Format.into())
 }
 
 #[derive(uniffi::Record)]
@@ -95,9 +95,9 @@ impl LoginKeys {
         &self,
         bundle_json: String,
         cache_json: Option<String>,
-    ) -> Result<Arc<PityClient>, PityError> {
+    ) -> Result<Arc<PiryClient>, PiryError> {
         let bundle: AccountBundle = parse(&bundle_json)?;
-        Ok(PityClient::wrap(Client::open(
+        Ok(PiryClient::wrap(Client::open(
             &self.0.kek,
             &bundle,
             cache_json.as_deref(),
@@ -107,14 +107,14 @@ impl LoginKeys {
 
 /// `prelogin_json` is the `POST /v1/prelogin` response.
 #[uniffi::export]
-pub fn derive_login(password: String, prelogin_json: String) -> Result<Arc<LoginKeys>, PityError> {
+pub fn derive_login(password: String, prelogin_json: String) -> Result<Arc<LoginKeys>, PiryError> {
     let p: Prelogin = parse(&prelogin_json)?;
     Ok(Arc::new(LoginKeys(client::derive_login(&password, &p)?)))
 }
 
 #[derive(uniffi::Record)]
 pub struct Registered {
-    pub client: Arc<PityClient>,
+    pub client: Arc<PiryClient>,
     /// Body for `POST /v1/register`.
     pub registration_json: String,
     /// Show once; the user must store it offline.
@@ -122,10 +122,10 @@ pub struct Registered {
 }
 
 #[uniffi::export]
-pub fn register(email: String, password: String) -> Result<Registered, PityError> {
+pub fn register(email: String, password: String) -> Result<Registered, PiryError> {
     let (c, reg, recovery_key) = Client::register(&email, &password)?;
     Ok(Registered {
-        client: PityClient::wrap(c),
+        client: PiryClient::wrap(c),
         registration_json: serde_json::to_string(&reg).expect("Registration serializes"),
         recovery_key,
     })
@@ -136,10 +136,10 @@ pub fn open_with_account_key(
     account_key: Vec<u8>,
     bundle_json: String,
     cache_json: Option<String>,
-) -> Result<Arc<PityClient>, PityError> {
+) -> Result<Arc<PiryClient>, PiryError> {
     let account_key = zeroize::Zeroizing::new(account_key);
     let bundle: AccountBundle = parse(&bundle_json)?;
-    Ok(PityClient::wrap(Client::open_with_account_key(
+    Ok(PiryClient::wrap(Client::open_with_account_key(
         &account_key,
         &bundle,
         cache_json.as_deref(),
@@ -152,14 +152,14 @@ pub fn open_with_recovery(
     recovery_key: String,
     recover_json: String,
     cache_json: Option<String>,
-) -> Result<Arc<PityClient>, PityError> {
+) -> Result<Arc<PiryClient>, PiryError> {
     let v: serde_json::Value = parse(&recover_json)?;
     let wrapped = v["wrapped_by_recovery"]
         .as_str()
-        .ok_or(pity_core::Error::Format)?;
+        .ok_or(piry_core::Error::Format)?;
     let bundle: AccountBundle =
-        serde_json::from_value(v["bundle"].clone()).map_err(|_| pity_core::Error::Format)?;
-    Ok(PityClient::wrap(Client::open_with_recovery(
+        serde_json::from_value(v["bundle"].clone()).map_err(|_| piry_core::Error::Format)?;
+    Ok(PiryClient::wrap(Client::open_with_recovery(
         &recovery_key,
         wrapped,
         &bundle,
@@ -168,8 +168,8 @@ pub fn open_with_recovery(
 }
 
 #[uniffi::export]
-pub fn totp(uri: String, unix_secs: u64) -> Result<TotpCode, PityError> {
-    let t = pity_core::totp::Totp::parse(&uri)?;
+pub fn totp(uri: String, unix_secs: u64) -> Result<TotpCode, PiryError> {
+    let t = piry_core::totp::Totp::parse(&uri)?;
     Ok(TotpCode {
         code: t.code_at(unix_secs),
         remaining: t.remaining(unix_secs),
@@ -178,23 +178,23 @@ pub fn totp(uri: String, unix_secs: u64) -> Result<TotpCode, PityError> {
 
 #[uniffi::export]
 pub fn generate_password(length: u32, symbols: bool) -> String {
-    pity_core::generator::generate_password(length as usize, symbols)
+    piry_core::generator::generate_password(length as usize, symbols)
 }
 
 #[uniffi::export]
-pub fn fingerprint(public_key_b64: String) -> Result<String, PityError> {
-    let pk: [u8; 32] = pity_core::crypto::unb64(&public_key_b64)?
+pub fn fingerprint(public_key_b64: String) -> Result<String, PiryError> {
+    let pk: [u8; 32] = piry_core::crypto::unb64(&public_key_b64)?
         .try_into()
-        .map_err(|_| pity_core::Error::Format)?;
-    Ok(pity_core::crypto::fingerprint(&pk))
+        .map_err(|_| piry_core::Error::Format)?;
+    Ok(piry_core::crypto::fingerprint(&pk))
 }
 
 #[derive(uniffi::Object)]
-pub struct PityClient(Mutex<Client>);
+pub struct PiryClient(Mutex<Client>);
 
-impl PityClient {
+impl PiryClient {
     fn wrap(c: Client) -> Arc<Self> {
-        Arc::new(PityClient(Mutex::new(c)))
+        Arc::new(PiryClient(Mutex::new(c)))
     }
     fn lock(&self) -> MutexGuard<'_, Client> {
         // A panic while holding the lock cannot leave the vault half-written
@@ -204,7 +204,7 @@ impl PityClient {
 }
 
 #[uniffi::export]
-impl PityClient {
+impl PiryClient {
     pub fn cache_json(&self) -> String {
         self.lock().cache()
     }
@@ -218,7 +218,7 @@ impl PityClient {
             .collect()
     }
 
-    pub fn get_json(&self, id: String) -> Result<String, PityError> {
+    pub fn get_json(&self, id: String) -> Result<String, PiryError> {
         Ok(serde_json::to_string(&self.lock().get(&id)?).expect("Item serializes"))
     }
 
@@ -227,14 +227,14 @@ impl PityClient {
         id: Option<String>,
         share_id: Option<String>,
         item_json: String,
-    ) -> Result<String, PityError> {
+    ) -> Result<String, PiryError> {
         let item: Item = parse(&item_json)?;
         Ok(self
             .lock()
             .upsert(id.as_deref(), share_id.as_deref(), &item)?)
     }
 
-    pub fn delete(&self, id: String) -> Result<(), PityError> {
+    pub fn delete(&self, id: String) -> Result<(), PiryError> {
         Ok(self.lock().delete(&id)?)
     }
 
@@ -242,7 +242,7 @@ impl PityClient {
         self.lock().cursor()
     }
 
-    pub fn apply_pull(&self, sync_json: String) -> Result<PullReport, PityError> {
+    pub fn apply_pull(&self, sync_json: String) -> Result<PullReport, PiryError> {
         let resp: SyncResponse = parse(&sync_json)?;
         let r = self.lock().apply_pull(resp);
         Ok(PullReport {
@@ -273,7 +273,7 @@ impl PityClient {
         &self,
         id: String,
         current_json: String,
-    ) -> Result<Option<String>, PityError> {
+    ) -> Result<Option<String>, PiryError> {
         let current: RemoteItem = parse(&current_json)?;
         Ok(self.lock().resolve_conflict(&id, current)?)
     }
@@ -292,7 +292,7 @@ impl PityClient {
     }
 
     /// Body for `POST /v1/password` (add `current_auth_key` from `derive_login`).
-    pub fn change_password_json(&self, new_password: String) -> Result<String, PityError> {
+    pub fn change_password_json(&self, new_password: String) -> Result<String, PiryError> {
         Ok(
             serde_json::to_string(&self.lock().change_password(&new_password)?)
                 .expect("serializes"),
@@ -300,7 +300,7 @@ impl PityClient {
     }
 
     /// `format`: bitwarden_json, chrome_csv, firefox_csv, onepassword_csv or lastpass_csv.
-    pub fn import_items(&self, format: String, data: String) -> Result<u32, PityError> {
+    pub fn import_items(&self, format: String, data: String) -> Result<u32, PiryError> {
         Ok(self.lock().import(&format, &data)? as u32)
     }
 
@@ -309,16 +309,16 @@ impl PityClient {
         self.lock().export_bitwarden()
     }
 
-    pub fn create_backup(&self, password: String) -> Result<String, PityError> {
+    pub fn create_backup(&self, password: String) -> Result<String, PiryError> {
         Ok(self.lock().create_backup(&password)?)
     }
 
-    pub fn restore_backup(&self, data: String, password: String) -> Result<u32, PityError> {
+    pub fn restore_backup(&self, data: String, password: String) -> Result<u32, PiryError> {
         Ok(self.lock().restore_backup(&data, &password)? as u32)
     }
 
     pub fn own_fingerprint(&self) -> String {
-        pity_core::crypto::fingerprint(&self.lock().public_key())
+        piry_core::crypto::fingerprint(&self.lock().public_key())
     }
 }
 
@@ -351,7 +351,7 @@ mod tests {
         assert!(c2.get_json(id).unwrap().contains("\"username\":\"u\""));
         assert!(matches!(
             c2.upsert_json(None, None, "nope".into()),
-            Err(PityError::Core { .. })
+            Err(PiryError::Core { .. })
         ));
         assert_eq!(
             totp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".into(), 59)

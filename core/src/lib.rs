@@ -1,4 +1,4 @@
-//! Pity core: vault format, crypto, sync protocol, import/export.
+//! Piry core: vault format, crypto, sync protocol, import/export.
 //!
 //! Every platform links this crate. It never logs, and its errors never carry secret values.
 #![forbid(unsafe_code)]

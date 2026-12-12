@@ -1,4 +1,4 @@
-# Pity for Android
+# Piry for Android
 
 Kotlin + Jetpack Compose. The Rust core is linked through UniFFI (`core/ffi`); Gradle builds it with `cargo ndk` and generates the Kotlin bindings before compiling.
 
@@ -11,7 +11,7 @@ export ANDROID_HOME=~/Android/Sdk ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.142068
 ```
 
 ## What is here
-- `Vault` (PityApp.kt): session state, offline unlock, biometric unlock, sync loop. Persists only ciphertext.
+- `Vault` (PiryApp.kt): session state, offline unlock, biometric unlock, sync loop. Persists only ciphertext.
 - `Keystore.kt`: hardware-backed AES-GCM keys. The biometric key requires a strong biometric per use and is invalidated when enrollment changes.
 - `MainActivity.kt`: setup/login/register, lock screen, vault list, detail with live TOTP, editor for all item types, password generator, settings. `FLAG_SECURE` blocks screenshots; copied secrets are marked sensitive and cleared after 30 s.
 - `autofill/`: `AutofillService` that fills logins whose saved URI matches the page's registrable domain (browsers) or `androidapp://<package>` (apps). When locked it asks to unlock first.

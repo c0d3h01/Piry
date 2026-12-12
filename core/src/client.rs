@@ -82,7 +82,7 @@ impl Client {
         let private_key = crate::crypto::unwrap_key(
             &account_key,
             &crate::crypto::unb64(&bundle.wrapped_private_key)?,
-            b"pity/v1/private-key",
+            b"piry/v1/private-key",
         )?;
         let public_key = account::checked_public_key(&private_key, bundle)?;
         Self::from_keys(

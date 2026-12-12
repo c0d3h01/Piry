@@ -1,4 +1,4 @@
-package app.pity.autofill
+package app.piry.autofill
 
 import android.app.PendingIntent
 import android.content.Context
@@ -13,16 +13,16 @@ import android.service.autofill.SaveCallback
 import android.service.autofill.SaveRequest
 import android.view.autofill.AutofillValue
 import android.widget.RemoteViews
-import app.pity.Vault
+import app.piry.Vault
 import org.json.JSONObject
-import uniffi.pity_ffi.PityClient
+import uniffi.piry_ffi.PiryClient
 
 /**
  * Offers matching logins. Matching is done by the core (same registrable domain,
  * no https→http downgrade; apps by exact package). When locked, the response asks
  * the user to unlock first. Saving new logins from forms is not implemented yet.
  */
-class PityAutofillService : AutofillService() {
+class PiryAutofillService : AutofillService() {
     override fun onFillRequest(request: FillRequest, cancellationSignal: CancellationSignal, callback: FillCallback) {
         val structure = request.fillContexts.last().structure
         val form = AutofillParser.parse(structure)
@@ -31,7 +31,7 @@ class PityAutofillService : AutofillService() {
         if (client != null) return callback.onSuccess(buildResponse(this, client, form))
         val intent = Intent(this, AutofillUnlockActivity::class.java)
         val sender = PendingIntent.getActivity(this, 1, intent, PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_MUTABLE).intentSender
-        callback.onSuccess(FillResponse.Builder().setAuthentication(form.ids, sender, presentation(this, "Unlock Pity")).build())
+        callback.onSuccess(FillResponse.Builder().setAuthentication(form.ids, sender, presentation(this, "Unlock Piry")).build())
     }
 
     override fun onSaveRequest(request: SaveRequest, callback: SaveCallback) = callback.onSuccess()
@@ -41,9 +41,9 @@ class PityAutofillService : AutofillService() {
             setTextViewText(android.R.id.text1, text)
         }
 
-        /** Null when nothing matches, so the system shows no Pity UI at all. */
+        /** Null when nothing matches, so the system shows no Piry UI at all. */
         @Suppress("DEPRECATION") // Dataset.Builder(RemoteViews) is the only API below API 33.
-        fun buildResponse(ctx: Context, client: PityClient, form: ParsedForm): FillResponse? {
+        fun buildResponse(ctx: Context, client: PiryClient, form: ParsedForm): FillResponse? {
             val matches = client.matchingLogins(form.target)
             if (matches.isEmpty()) return null
             val b = FillResponse.Builder()

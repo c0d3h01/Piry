@@ -1,4 +1,4 @@
-// Pity desktop UI. All data goes through Tauri commands; item values are only ever
+// Piry desktop UI. All data goes through Tauri commands; item values are only ever
 // set with textContent / value, never innerHTML, so vault content cannot inject markup.
 "use strict";
 
@@ -95,7 +95,7 @@ function setupView() {
   };
   app.replaceChildren(
     h("div", { class: "center" },
-      h("h1", { text: "Pity" }), server, email, pw,
+      h("h1", { text: "Piry" }), server, email, pw,
       h("button", { onclick: go("login") }, "Log in"),
       h("button", { class: "ghost", onclick: go("register") }, "Create account")),
   );
@@ -119,7 +119,7 @@ function lockedView(email) {
     route();
   };
   pw.addEventListener("keydown", (e) => e.key === "Enter" && unlock());
-  app.replaceChildren(h("div", { class: "center" }, h("h2", { text: "Pity is locked" }), h("p", { text: email }), pw, h("button", { onclick: unlock }, "Unlock")));
+  app.replaceChildren(h("div", { class: "center" }, h("h2", { text: "Piry is locked" }), h("p", { text: email }), pw, h("button", { onclick: unlock }, "Unlock")));
   pw.focus();
 }
 

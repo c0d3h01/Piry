@@ -1,4 +1,4 @@
-package app.pity
+package app.piry
 
 import android.content.ClipData
 import android.content.ClipDescription
@@ -34,9 +34,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import uniffi.pity_ffi.Summary
-import uniffi.pity_ffi.generatePassword
-import uniffi.pity_ffi.totp
+import uniffi.piry_ffi.Summary
+import uniffi.piry_ffi.generatePassword
+import uniffi.piry_ffi.totp
 import javax.crypto.Cipher
 
 sealed interface Screen {
@@ -107,7 +107,7 @@ class MainActivity : FragmentActivity() {
         withContext(Dispatchers.IO) { block() }
     } catch (e: Api.HttpException) {
         toast(e.code.ifEmpty { "Server error ${e.status}" }); null
-    } catch (e: uniffi.pity_ffi.PityException) {
+    } catch (e: uniffi.piry_ffi.PiryException) {
         toast(e.message ?: "Error"); null
     } catch (e: java.io.IOException) {
         toast("Network error"); null
@@ -142,7 +142,7 @@ class MainActivity : FragmentActivity() {
         var password by remember { mutableStateOf("") }
         var recovery by remember { mutableStateOf<String?>(null) }
         Column(Modifier.padding(24.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Pity", style = MaterialTheme.typography.headlineLarge)
+            Text("Piry", style = MaterialTheme.typography.headlineLarge)
             OutlinedTextField(server, { server = it }, label = { Text("Server URL") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(email, { email = it }, label = { Text("Email") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email))
@@ -170,11 +170,11 @@ class MainActivity : FragmentActivity() {
     fun LockedScreen(run: (() -> Unit, () -> Unit) -> Any) {
         var password by remember { mutableStateOf("") }
         fun bio() = Vault.biometricDecryptCipher()?.let { c ->
-            biometric(c, "Unlock Pity") { ok -> run({ Vault.unlockWithBiometric(ok) }) { screen = Screen.List } }
+            biometric(c, "Unlock Piry") { ok -> run({ Vault.unlockWithBiometric(ok) }) { screen = Screen.List } }
         }
         LaunchedEffect(Unit) { if (Vault.biometricEnabled) bio() }
         Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Pity is locked", style = MaterialTheme.typography.headlineSmall)
+            Text("Piry is locked", style = MaterialTheme.typography.headlineSmall)
             Text(Vault.email)
             PasswordField(password, { password = it }, "Master password")
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

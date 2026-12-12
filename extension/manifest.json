@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Pity",
+  "name": "Piry",
   "version": "0.1.0",
   "description": "Zero-knowledge password manager",
   "icons": { "32": "icons/32.png", "128": "icons/128.png" },
@@ -15,5 +15,5 @@
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   },
-  "browser_specific_settings": { "gecko": { "id": "pity@pity.app", "strict_min_version": "121.0" } }
+  "browser_specific_settings": { "gecko": { "id": "piry@piry.app", "strict_min_version": "121.0" } }
 }

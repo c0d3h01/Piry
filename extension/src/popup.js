@@ -70,7 +70,7 @@ function setupView() {
     }
     route();
   };
-  app.replaceChildren(h("h2", { text: "Pity" }), server, email, pw,
+  app.replaceChildren(h("h2", { text: "Piry" }), server, email, pw,
     h("button", { onclick: go("login") }, "Log in"), h("button", { class: "ghost", onclick: go("register") }, "Create account"));
 }
 
@@ -82,7 +82,7 @@ function lockedView(email) {
     route();
   };
   pw.addEventListener("keydown", (e) => e.key === "Enter" && unlock());
-  app.replaceChildren(h("h2", { text: "Pity is locked" }), h("small", { text: email }), pw, h("button", { onclick: unlock }, "Unlock"));
+  app.replaceChildren(h("h2", { text: "Piry is locked" }), h("small", { text: email }), pw, h("button", { onclick: unlock }, "Unlock"));
   pw.focus();
 }
 

@@ -11,12 +11,12 @@ val uniffiOut = layout.buildDirectory.dir("generated/uniffi")
 val jniOut = layout.buildDirectory.dir("generated/jniLibs")
 
 android {
-    namespace = "app.pity"
+    namespace = "app.piry"
     compileSdk = 36
     ndkVersion = "29.0.14206865"
 
     defaultConfig {
-        applicationId = "app.pity"
+        applicationId = "app.piry"
         minSdk = 30
         targetSdk = 36
         versionCode = 1
@@ -49,7 +49,7 @@ val cargoNdk by tasks.registering(Exec::class) {
     commandLine(
         "cargo", "ndk", "-t", "arm64-v8a", "-t", "x86_64", "-P", "30",
         "-o", jniOut.get().asFile.absolutePath,
-        "build", "--release", "-p", "pity-ffi", "--lib",
+        "build", "--release", "-p", "piry-ffi", "--lib",
     )
     inputs.dir(File(repoRoot, "core/src"))
     inputs.dir(File(repoRoot, "core/ffi/src"))
@@ -60,8 +60,8 @@ val uniffiBindings by tasks.registering(Exec::class) {
     dependsOn(cargoNdk)
     workingDir = repoRoot
     commandLine(
-        "cargo", "run", "-q", "-p", "pity-ffi", "--features", "bindgen", "--bin", "uniffi-bindgen", "--",
-        "generate", "--library", File(jniOut.get().asFile, "arm64-v8a/libpity_ffi.so").absolutePath,
+        "cargo", "run", "-q", "-p", "piry-ffi", "--features", "bindgen", "--bin", "uniffi-bindgen", "--",
+        "generate", "--library", File(jniOut.get().asFile, "arm64-v8a/libpiry_ffi.so").absolutePath,
         "--language", "kotlin", "--no-format", "--out-dir", uniffiOut.get().asFile.absolutePath,
     )
     inputs.dir(File(repoRoot, "core/ffi/src"))

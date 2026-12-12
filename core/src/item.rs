@@ -151,11 +151,11 @@ pub struct EncryptedItem {
 }
 
 fn aad_key(item_id: &str) -> Vec<u8> {
-    [b"pity/v1/item-key|".as_slice(), item_id.as_bytes()].concat()
+    [b"piry/v1/item-key|".as_slice(), item_id.as_bytes()].concat()
 }
 
 fn aad_item(item_id: &str) -> Vec<u8> {
-    [b"pity/v1/item|".as_slice(), item_id.as_bytes()].concat()
+    [b"piry/v1/item|".as_slice(), item_id.as_bytes()].concat()
 }
 
 /// New random item id (128-bit, hex).

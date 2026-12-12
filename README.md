@@ -1,6 +1,6 @@
-# Pity
+# Piry
 
-Pity is a zero-knowledge secrets manager. It stores logins (with TOTP), passphrases, cards, identities, notes and API keys. Everything is encrypted on your device before it leaves; the server only ever sees ciphertext.
+Piry is a zero-knowledge secrets manager. It stores logins (with TOTP), passphrases, cards, identities, notes and API keys. Everything is encrypted on your device before it leaves; the server only ever sees ciphertext.
 
 Status: v0.1, pre-release. Not independently audited. Do not trust it with real secrets yet (see [docs/security-review.md](docs/security-review.md)).
 

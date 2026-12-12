@@ -1,17 +1,17 @@
-package app.pity
+package app.piry
 
 import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Base64
 import org.json.JSONObject
-import uniffi.pity_ffi.PityClient
-import uniffi.pity_ffi.deriveLogin
-import uniffi.pity_ffi.openWithAccountKey
+import uniffi.piry_ffi.PiryClient
+import uniffi.piry_ffi.deriveLogin
+import uniffi.piry_ffi.openWithAccountKey
 import java.io.File
 import javax.crypto.Cipher
 
-class PityApp : Application() {
+class PiryApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Vault.init(this)
@@ -28,13 +28,13 @@ object Vault {
     private lateinit var cacheFile: File
 
     @Volatile
-    var client: PityClient? = null
+    var client: PiryClient? = null
         private set
     private var lastActive = 0L
     const val AUTO_LOCK_MS = 5 * 60 * 1000L
 
     fun init(ctx: Context) {
-        prefs = ctx.getSharedPreferences("pity", Context.MODE_PRIVATE)
+        prefs = ctx.getSharedPreferences("piry", Context.MODE_PRIVATE)
         cacheFile = File(ctx.noBackupFilesDir, "vault.json")
     }
 
@@ -74,7 +74,7 @@ object Vault {
         tmp.renameTo(cacheFile)
     }
 
-    private fun afterLogin(server: String, email: String, prelogin: String, login: JSONObject, c: PityClient) {
+    private fun afterLogin(server: String, email: String, prelogin: String, login: JSONObject, c: PiryClient) {
         prefs.edit()
             .putString("server", server.trimEnd('/'))
             .putString("email", email)
@@ -89,7 +89,7 @@ object Vault {
 
     /** Blocking (network + Argon2id). Returns the recovery key to show once. */
     fun register(server: String, email: String, password: String): String {
-        val r = uniffi.pity_ffi.register(email, password)
+        val r = uniffi.piry_ffi.register(email, password)
         val api = Api(server)
         api.register(r.registrationJson)
         val reg = JSONObject(r.registrationJson)

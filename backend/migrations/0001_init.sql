@@ -1,4 +1,4 @@
--- Pity schema. The server stores ciphertext and hashes only; see docs/design.md §2.2.
+-- Piry schema. The server stores ciphertext and hashes only; see docs/design.md §2.2.
 CREATE TABLE accounts (
   id TEXT PRIMARY KEY,
   email TEXT NOT NULL UNIQUE,

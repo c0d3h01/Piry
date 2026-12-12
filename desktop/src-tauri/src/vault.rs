@@ -6,15 +6,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use pity_core::account::AccountBundle;
-use pity_core::client::{self, Client, Prelogin};
+use piry_core::account::AccountBundle;
+use piry_core::client::{self, Client, Prelogin};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// Errors shown in the UI. Never contain secret values.
 pub type Res<T> = Result<T, String>;
 
-fn core_err(e: pity_core::Error) -> String {
+fn core_err(e: piry_core::Error) -> String {
     e.to_string()
 }
 
@@ -33,7 +33,7 @@ pub struct Vault {
     token: Option<String>,
 }
 
-const KEYCHAIN_SERVICE: &str = "app.pity.desktop";
+const KEYCHAIN_SERVICE: &str = "app.piry.desktop";
 
 fn keychain(email: &str) -> Option<keyring::Entry> {
     keyring::Entry::new(KEYCHAIN_SERVICE, email).ok()
@@ -187,7 +187,7 @@ impl Vault {
     }
 
     pub fn login(&mut self, server: &str, email: &str, password: &str) -> Res<()> {
-        let email = pity_core::account::normalize_email(email);
+        let email = piry_core::account::normalize_email(email);
         let prelogin = ok_json(http(
             server,
             None,
@@ -252,7 +252,7 @@ impl Vault {
         let c = self.client()?;
         let mut call = |m: &str, p: &str, b: Option<&str>| http(&server, Some(&token), m, p, b);
         let warnings = c.sync(&mut call).map_err(|e| match e {
-            pity_core::client::SyncError::Transport(s) => s,
+            piry_core::client::SyncError::Transport(s) => s,
             other => other.to_string(),
         })?;
         self.save()?;

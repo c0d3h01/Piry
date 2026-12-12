@@ -2777,7 +2777,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
-name = "pity-core"
+name = "piry-core"
 version = "0.1.0"
 dependencies = [
  "argon2",
@@ -2803,11 +2803,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "pity-desktop"
+name = "piry-desktop"
 version = "0.1.0"
 dependencies = [
  "keyring",
- "pity-core",
+ "piry-core",
  "serde",
  "serde_json",
  "tauri",
@@ -2818,10 +2818,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "pity-ffi"
+name = "piry-ffi"
 version = "0.1.0"
 dependencies = [
- "pity-core",
+ "piry-core",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -2830,11 +2830,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "pity-wasm"
+name = "piry-wasm"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.2.17",
- "pity-core",
+ "piry-core",
  "serde",
  "serde_json",
  "wasm-bindgen",
