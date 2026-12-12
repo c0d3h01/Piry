@@ -7,8 +7,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use piry_core::account::{AccountBundle, PasswordKeys};
 use piry_core::client::{self, Client, Prelogin};
-use piry_core::item::Item;
+use piry_core::item::{Item, ItemKind};
 use piry_core::local::{self, LocalHeader};
+use piry_core::schema;
 use piry_core::sync::{RemoteItem, SyncResponse};
 
 uniffi::setup_scaffolding!();
@@ -42,14 +43,19 @@ pub struct Summary {
     pub has_totp: bool,
 }
 
+/// The item type as it appears in item JSON, such as `api_key`.
+fn kind_name(kind: ItemKind) -> String {
+    serde_json::to_value(kind)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
 impl From<client::Summary> for Summary {
     fn from(s: client::Summary) -> Self {
         Summary {
             id: s.id,
-            kind: serde_json::to_value(s.kind)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_default(),
+            kind: kind_name(s.kind),
             name: s.name,
             subtitle: s.subtitle,
             share_id: s.share_id,
@@ -195,6 +201,77 @@ pub struct SyncSignup {
     pub header_json: String,
     /// The new recovery key; show once. The old one stops working.
     pub recovery_key: String,
+}
+
+/// How a field is entered and shown (core `schema::Input`).
+#[derive(uniffi::Enum)]
+pub enum FieldInput {
+    Text,
+    Generated,
+    List,
+    Totp,
+}
+
+#[derive(uniffi::Record)]
+pub struct FieldSpec {
+    pub key: String,
+    pub label: String,
+    pub secret: bool,
+    pub input: FieldInput,
+}
+
+#[derive(uniffi::Record)]
+pub struct KindSpec {
+    pub kind: String,
+    pub label: String,
+    pub fields: Vec<FieldSpec>,
+}
+
+#[derive(uniffi::Record)]
+pub struct Defaults {
+    pub password_length: u32,
+    pub password_symbols: bool,
+    pub auto_lock_secs: u64,
+    pub clipboard_clear_secs: u64,
+}
+
+#[derive(uniffi::Record)]
+pub struct ItemSchema {
+    pub kinds: Vec<KindSpec>,
+    pub defaults: Defaults,
+}
+
+/// Each item type's fields and the shared defaults (core `schema`).
+#[uniffi::export]
+pub fn item_schema() -> ItemSchema {
+    let field = |f: &schema::FieldSpec| FieldSpec {
+        key: f.key.into(),
+        label: f.label.into(),
+        secret: f.secret,
+        input: match f.input {
+            schema::Input::Text => FieldInput::Text,
+            schema::Input::Generated => FieldInput::Generated,
+            schema::Input::List => FieldInput::List,
+            schema::Input::Totp => FieldInput::Totp,
+        },
+    };
+    let d = schema::DEFAULTS;
+    ItemSchema {
+        kinds: schema::KINDS
+            .iter()
+            .map(|k| KindSpec {
+                kind: kind_name(k.kind),
+                label: k.label.into(),
+                fields: k.fields.iter().map(field).collect(),
+            })
+            .collect(),
+        defaults: Defaults {
+            password_length: d.password_length,
+            password_symbols: d.password_symbols,
+            auto_lock_secs: d.auto_lock_secs,
+            clipboard_clear_secs: d.clipboard_clear_secs,
+        },
+    }
 }
 
 #[uniffi::export]
@@ -512,6 +589,11 @@ mod tests {
             c2.upsert_json(None, None, "nope".into()),
             Err(PiryError::Core { .. })
         ));
+        let api_key = item_schema()
+            .kinds
+            .into_iter()
+            .find(|k| k.kind == "api_key");
+        assert!(api_key.unwrap().fields[0].secret);
         assert_eq!(
             totp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".into(), 59)
                 .unwrap()

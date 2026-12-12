@@ -136,6 +136,12 @@ pub fn generate_password(length: usize, symbols: bool) -> String {
     piry_core::generator::generate_password(length, symbols)
 }
 
+/// `{kinds, defaults}`: each item type's fields and the shared defaults (core `schema`).
+#[wasm_bindgen(js_name = itemSchema)]
+pub fn item_schema() -> String {
+    to_json(&piry_core::schema::SCHEMA)
+}
+
 #[wasm_bindgen(js_name = uriMatches)]
 pub fn uri_matches(saved: &str, page: &str) -> bool {
     client::uri_matches(saved, page)

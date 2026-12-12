@@ -9,6 +9,7 @@ pub mod crypto;
 pub mod generator;
 pub mod item;
 pub mod local;
+pub mod schema;
 pub mod sync;
 pub mod totp;
 pub mod transfer;
