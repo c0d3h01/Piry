@@ -67,7 +67,8 @@ PR1 through PR4 are independent of each other and branch from `main`. PR7 and th
 - [ ] Add an authenticated counter inside each item's ciphertext so the client can detect a server replaying an old item (`sync.rs:256`). This changes the item format, so bump its version and recompute the pinned test vectors. Run `architect` on it first.
 
 ### PR7 `feat/ui-system`: needs review
-- [ ] Build two or three HTML prototypes of the new visual direction, pick one, then write shared tokens for colour, type, spacing and motion, used on all three clients.
+- [x] Build three HTML prototypes of the visual direction and pick one. The owner chose A, a tactical console: dark slate with amber controls, monospaced data, a status strip that is always visible (lock state, sync, clipboard countdown, auto-lock timer), and a bar of keyboard shortcuts. From prototype C it keeps one idea, a guard that must be lifted before erasing the vault.
+- [ ] Write shared tokens for colour, type, spacing and motion, and use them on all three clients.
 
 ### PR8a/b/c: redesign of each client, needs review
 Each client gets the same set of workflows:
@@ -83,5 +84,4 @@ Each client gets the same set of workflows:
 - [ ] Page the sync response. Add per-account quotas on item count and bytes.
 
 ## Open questions for the owner
-- Visual direction. Does "military style" mean a dark, dense, tactical look, or does it only mean strong security?
 - Whether PR6 (an item format change) and PR9 (an API change) belong in v0.2.
