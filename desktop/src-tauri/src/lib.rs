@@ -24,18 +24,43 @@ fn status(s: State<AppState>) -> Value {
 
 // Argon2id and network calls block, so these run off the main thread.
 #[tauri::command(async)]
-fn register(s: State<AppState>, server: String, email: String, password: String) -> Res<String> {
-    with(&s, |v| v.register(&server, &email, &password))
-}
-
-#[tauri::command(async)]
-fn login(s: State<AppState>, server: String, email: String, password: String) -> Res<()> {
-    with(&s, |v| v.login(&server, &email, &password))
+fn create(s: State<AppState>, password: String) -> Res<String> {
+    with(&s, |v| v.create(&password))
 }
 
 #[tauri::command(async)]
 fn unlock(s: State<AppState>, password: String) -> Res<()> {
     with(&s, |v| v.unlock(&password))
+}
+
+#[tauri::command(async)]
+fn recover(s: State<AppState>, recovery_key: String, new_password: String) -> Res<()> {
+    with(&s, |v| v.recover(&recovery_key, &new_password))
+}
+
+#[tauri::command(async)]
+fn enable_sync_new(
+    s: State<AppState>,
+    server: String,
+    email: String,
+    password: String,
+) -> Res<String> {
+    with(&s, |v| v.enable_sync_new(&server, &email, &password))
+}
+
+#[tauri::command(async)]
+fn enable_sync_existing(
+    s: State<AppState>,
+    server: String,
+    email: String,
+    password: String,
+) -> Res<usize> {
+    with(&s, |v| v.enable_sync_existing(&server, &email, &password))
+}
+
+#[tauri::command(async)]
+fn disable_sync(s: State<AppState>) -> Res<()> {
+    with(&s, |v| v.disable_sync())
 }
 
 #[tauri::command]
@@ -44,8 +69,8 @@ fn lock(s: State<AppState>) {
 }
 
 #[tauri::command(async)]
-fn logout(s: State<AppState>) {
-    s.0.lock().unwrap_or_else(|e| e.into_inner()).logout()
+fn erase(s: State<AppState>) {
+    s.0.lock().unwrap_or_else(|e| e.into_inner()).erase()
 }
 
 #[tauri::command(async)]
@@ -175,11 +200,14 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             status,
-            register,
-            login,
+            create,
             unlock,
+            recover,
+            enable_sync_new,
+            enable_sync_existing,
+            disable_sync,
             lock,
-            logout,
+            erase,
             sync,
             list,
             get,

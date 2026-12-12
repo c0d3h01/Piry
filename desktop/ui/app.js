@@ -77,41 +77,43 @@ function resetIdle() {
 
 async function route() {
   const s = await invoke("status");
-  if (!s.setUp) return setupView();
-  if (!s.unlocked) return lockedView(s.email);
+  if (!s.setUp) return welcomeView();
+  if (!s.unlocked) return lockedView(s);
   resetIdle();
-  return vaultView();
+  return vaultView(s);
 }
 
-function setupView() {
-  const server = h("input", { placeholder: "Server URL (https://…)", type: "url" });
-  const email = h("input", { placeholder: "Email", type: "email" });
+// First run: the vault lives on this computer. Sync is optional and can be turned on later.
+function welcomeView() {
   const pw = h("input", { placeholder: "Master password (12+ characters)", type: "password" });
-  const go = (cmd) => async () => {
-    const r = await call(cmd, { server: server.value, email: email.value, password: pw.value });
-    pw.value = "";
-    if (cmd === "register") return recoveryView(r);
-    route();
+  const pw2 = h("input", { placeholder: "Repeat master password", type: "password" });
+  const create = async () => {
+    if (pw.value !== pw2.value) return toast("Passwords do not match");
+    const rk = await call("create", { password: pw.value });
+    pw.value = pw2.value = "";
+    recoveryView(rk);
   };
   app.replaceChildren(
     h("div", { class: "center" },
-      h("h1", { text: "Piry" }), server, email, pw,
-      h("button", { onclick: go("login") }, "Log in"),
-      h("button", { class: "ghost", onclick: go("register") }, "Create account")),
+      h("h1", { text: "Piry" }),
+      h("p", { text: "Your vault is stored encrypted on this computer. No account is needed. You can turn on sync later in Settings." }),
+      pw, pw2,
+      h("button", { onclick: create }, "Create vault"),
+      h("button", { class: "ghost", onclick: () => syncForm(app, { firstRun: true }) }, "I already use Piry sync")),
   );
 }
 
-function recoveryView(key) {
+function recoveryView(key, note) {
   app.replaceChildren(
     h("div", { class: "center" },
       h("h2", { text: "Save your recovery key" }),
-      h("p", { text: "It is the only way back in if you forget your master password. Write it down and keep it offline. It will not be shown again." }),
+      h("p", { text: note || "It is the only way back in if you forget your master password. Write it down and keep it offline. It will not be shown again." }),
       h("pre", { class: "recovery", text: key }),
       h("button", { onclick: route }, "I saved it")),
   );
 }
 
-function lockedView(email) {
+function lockedView(s) {
   const pw = h("input", { placeholder: "Master password", type: "password", autofocus: "" });
   const unlock = async () => {
     await call("unlock", { password: pw.value });
@@ -119,13 +121,81 @@ function lockedView(email) {
     route();
   };
   pw.addEventListener("keydown", (e) => e.key === "Enter" && unlock());
-  app.replaceChildren(h("div", { class: "center" }, h("h2", { text: "Piry is locked" }), h("p", { text: email }), pw, h("button", { onclick: unlock }, "Unlock")));
+  app.replaceChildren(h("div", { class: "center" },
+    h("h2", { text: "Piry is locked" }),
+    h("p", { text: s.syncOn ? `Synced as ${s.email}` : "Local vault" }),
+    pw, h("button", { onclick: unlock }, "Unlock"),
+    s.canRecover && !s.syncOn ? h("button", { class: "ghost", onclick: recoverView }, "Forgot password?") : null));
   pw.focus();
+}
+
+function recoverView() {
+  const rk = h("input", { placeholder: "Recovery key" });
+  const pw = h("input", { placeholder: "New master password (12+ characters)", type: "password" });
+  const pw2 = h("input", { placeholder: "Repeat new master password", type: "password" });
+  const go = async () => {
+    if (pw.value !== pw2.value) return toast("Passwords do not match");
+    await call("recover", { recoveryKey: rk.value, newPassword: pw.value });
+    rk.value = pw.value = pw2.value = "";
+    toast("Master password changed");
+    route();
+  };
+  app.replaceChildren(h("div", { class: "center" },
+    h("h2", { text: "Reset master password" }), rk, pw, pw2,
+    h("button", { onclick: go }, "Reset"),
+    h("button", { class: "ghost", onclick: route }, "Back")));
+}
+
+/** Turn on sync: create a sync account for this vault, or sign in to an existing one. */
+function syncForm(pane, { firstRun = false } = {}) {
+  clearInterval(totpTimer);
+  const server = h("input", { placeholder: "Server URL (https://…)", type: "url" });
+  const email = h("input", { placeholder: "Email", type: "email" });
+  const pw = h("input", { placeholder: firstRun ? "Master password" : "Your current master password", type: "password" });
+  const args = () => ({ server: server.value, email: email.value, password: pw.value });
+  const signIn = async () => {
+    const n = await call("enable_sync_existing", args());
+    pw.value = "";
+    toast(n ? `Sync on. ${n} local item(s) added to your account.` : "Sync on");
+    await route();
+  };
+  const create = async () => {
+    const rk = await call("enable_sync_new", args());
+    pw.value = "";
+    recoveryView(rk, "Sync is on. This new recovery key replaces the old one, which no longer works. Write it down and keep it offline. It will not be shown again.");
+  };
+  pane.replaceChildren(
+    h("div", { class: firstRun ? "center" : "" },
+      h("h2", { text: firstRun ? "Sign in to Piry sync" : "Turn on sync" }),
+      h("p", { text: firstRun
+        ? "Your vault is downloaded and kept on this computer, and stays in sync with your other devices."
+        : "Sync keeps this vault on your other devices. The server only ever stores encrypted data. Signing in to an existing account adds this vault's items to it, and that account's master password is used from then on." }),
+      server, email, pw,
+      h("div", { class: "row" },
+        h("button", { onclick: signIn }, "Sign in to existing account"),
+        firstRun ? null : h("button", { class: "ghost", onclick: create }, "Create sync account")),
+      firstRun ? h("button", { class: "ghost", onclick: route }, "Back") : null),
+  );
+}
+
+function settingsView(pane, s) {
+  clearInterval(totpTimer);
+  pane.replaceChildren(
+    h("h2", { text: "Settings" }),
+    h("h3", { text: "Sync" }),
+    s.syncOn
+      ? h("div", {}, h("p", { text: `On. Signed in as ${s.email} on ${s.server}.` }),
+        confirmButton("Turn off sync", "Stop syncing this computer?", async () => { await call("disable_sync"); route(); }))
+      : h("div", {}, h("p", { text: "Off. Your vault is only on this computer." }),
+        h("button", { onclick: () => syncForm(pane) }, "Turn on sync…")),
+    h("h3", { text: "This computer" }),
+    confirmButton("Erase vault from this computer", s.syncOn ? "Erase local copy?" : "Erase forever? No copy exists elsewhere", async () => { await invoke("erase"); route(); }),
+  );
 }
 
 let selected = null;
 
-async function vaultView() {
+async function vaultView(status) {
   const search = h("input", { placeholder: "Search", type: "search" });
   const list = h("ul", { role: "listbox" });
   const detail = h("section", { class: "detail" });
@@ -144,18 +214,19 @@ async function vaultView() {
   search.addEventListener("input", render);
   const refresh = async () => { items = await call("list"); render(); };
   const doSync = async () => {
+    if (!status.syncOn) return;
     const warnings = await call("sync");
     if (warnings.length) toast(`Warning: ${warnings.length} item(s) went back in time on the server`);
     await refresh();
   };
   app.replaceChildren(
     h("aside", { class: "side" },
-      h("header", {}, search, h("button", { class: "ghost", onclick: doSync, title: "Sync" }, "⟳"),
+      h("header", {}, search, status.syncOn ? h("button", { class: "ghost", onclick: doSync, title: "Sync" }, "⟳") : null,
         h("button", { class: "ghost", title: "Lock", onclick: async () => { await invoke("lock"); route(); } }, "🔒")),
       list,
       h("footer", { class: "row pad" }, kind, h("button", { onclick: () => editItem(detail, null, kind.value, refresh) }, "New"),
-        h("button", { class: "ghost", onclick: () => transferView(detail, refresh) }, "Import / Backup"),
-        confirmButton("Log out", "Erase local data?", async () => { await invoke("logout"); route(); }))),
+        h("button", { class: "ghost", onclick: () => transferView(detail, refresh, status.syncOn) }, "Import / Backup"),
+        h("button", { class: "ghost", onclick: () => settingsView(detail, status) }, "Settings"))),
     detail,
   );
   window.__refresh = refresh;
@@ -241,7 +312,7 @@ function editItem(pane, id, type, refresh, original = { type, name: "" }) {
   );
 }
 
-function transferView(pane, refresh) {
+function transferView(pane, refresh, syncOn) {
   clearInterval(totpTimer);
   const format = h("select", {},
     ...[["bitwarden_json", "Bitwarden (.json, unencrypted)"], ["chrome_csv", "Chrome (.csv)"], ["firefox_csv", "Firefox (.csv)"], ["onepassword_csv", "1Password (.csv)"], ["lastpass_csv", "LastPass (.csv)"]]
@@ -254,7 +325,7 @@ function transferView(pane, refresh) {
     if (!input.files[0]) throw new Error(toast("Choose a file first"));
     return input.files[0].text();
   };
-  const after = async (n, what) => { toast(`${what} ${n} item(s)`); await refresh(); invoke("sync").catch(() => {}); };
+  const after = async (n, what) => { toast(`${what} ${n} item(s)`); await refresh(); if (syncOn) invoke("sync").catch(() => {}); };
   pane.replaceChildren(
     h("h2", { text: "Import" }),
     h("div", { class: "row" }, format, file),
@@ -264,7 +335,7 @@ function transferView(pane, refresh) {
     h("div", { class: "row" }, backupPw),
     h("div", { class: "row" },
       h("button", { onclick: async () => toast(`Saved ${await call("export_to_downloads", { kind: "backup", password: backupPw.value })}`) }, "Save to Downloads"),
-      h("button", { class: "ghost", onclick: async () => toast(`Uploaded ${await call("upload_backup", { password: backupPw.value })}`) }, "Upload to server")),
+      syncOn ? h("button", { class: "ghost", onclick: async () => toast(`Uploaded ${await call("upload_backup", { password: backupPw.value })}`) }, "Upload to server") : null),
     h("h2", { text: "Restore backup" }),
     h("div", { class: "row" }, restoreFile, restorePw),
     h("div", { class: "row" }, h("button", { onclick: async () => after(await call("restore_backup", { data: await read(restoreFile), password: restorePw.value }), "Restored") }, "Restore")),
