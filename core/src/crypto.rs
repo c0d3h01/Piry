@@ -10,6 +10,7 @@ use hkdf::Hkdf;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use unicode_normalization::UnicodeNormalization;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -20,9 +21,18 @@ pub const ENVELOPE_V1: u8 = 0x01;
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
 
-/// A 256-bit secret key, wiped on drop. Debug never prints the bytes.
-#[derive(Clone, Zeroize, ZeroizeOnDrop, PartialEq, Eq)]
+/// A 256-bit secret key, wiped on drop. Debug never prints the bytes, and
+/// equality runs in constant time.
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct Key([u8; 32]);
+
+impl PartialEq for Key {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ct_eq(&other.0).into()
+    }
+}
+
+impl Eq for Key {}
 
 impl Key {
     pub fn random() -> Self {
@@ -365,6 +375,15 @@ mod tests {
         }
         .check()
         .is_err());
+    }
+
+    #[test]
+    fn key_equality_compares_every_byte() {
+        let mut last = [7u8; 32];
+        last[31] = 8;
+        assert_eq!(Key::from_bytes([7; 32]), Key::from_bytes([7; 32]));
+        assert_ne!(Key::from_bytes([7; 32]), Key::from_bytes(last));
+        assert_ne!(Key::random(), Key::random());
     }
 
     #[test]
