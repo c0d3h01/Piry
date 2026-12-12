@@ -23,8 +23,8 @@ Each fix has a vitest case in `backend/test/api.test.ts` that failed before it.
 | Issue | Fix |
 |---|---|
 | Rate limits read the count, then wrote it, so parallel requests passed the cap. | One atomic upsert with `RETURNING count` per attempt. |
-| Failures were keyed by email alone, so anyone could lock an owner out. `/v1/password` had no limit. | Keys are email and IP, plus a per-IP cap and a per-account limit on `/v1/password` (D27). |
-| Request bodies were buffered in full before the size check. A backup was buffered up to 64 MiB, and its id was checked after the read. | Bodies are cut off at the cap while they are read. Backups stream to R2 with a checked length (D28), and the id is checked first. |
+| Failures were keyed by email alone, so anyone could lock an owner out. `/v1/password` had no limit. | Keys are email and IP, plus a per-IP cap and a per-account limit on `/v1/password` (D29). |
+| Request bodies were buffered in full before the size check. A backup was buffered up to 64 MiB, and its id was checked after the read. | Bodies are cut off at the cap while they are read. Backups stream to R2 with a checked length (D30), and the id is checked first. |
 | Responses could be cached, and a backup blob could be content-sniffed. | `Cache-Control: no-store` and `X-Content-Type-Options: nosniff` on every response. |
 | A malformed percent escape in the path, or a `null` share member, caused a 500. | Both are `400`. |
 | A revision bump and its rows were separate writes in `createShare` and `putMember`. A failed write used up a revision, and a sync could see the counter before the rows. | The bump and the rows are one batch. |
@@ -48,7 +48,7 @@ Each fix has a vitest case in `backend/test/api.test.ts` that failed before it.
 5. **Android**: the autofill service trusts the `webDomain` that the browser reports. That is the platform's model, but a malicious browser app could lie about it.
 6. **No account deletion** endpoint yet.
 7. **No email verification**, so anyone can register any address.
-8. **Rate limits live in D1** (design.md §3.1, D27). Add a Cloudflare WAF rate-limiting rule on `/v1/login`, `/v1/recover` and `/v1/register` at deploy time.
+8. **Rate limits live in D1** (design.md §3.1, D29). Add a Cloudflare WAF rate-limiting rule on `/v1/login`, `/v1/recover` and `/v1/register` at deploy time.
 
 ## Verified (commands run in the build session)
 - `make check`: core (39 tests incl. RFC 9106, XChaCha20-Poly1305 draft, RFC 5869 and RFC 6238 vectors), UniFFI (1), desktop (2), backend in workerd (15).

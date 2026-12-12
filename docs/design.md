@@ -123,7 +123,7 @@ Each limit is one atomic upsert on `login_attempts` that returns the new count, 
 | `register:<ip>` | 10 | Registrations |
 | `password:<account_id>` | 10 | `POST /v1/password` attempts, with a session or a recovery token |
 
-Failures are keyed by email and IP together, so failures from one address cannot lock the owner out from another (D27).
+Failures are keyed by email and IP together, so failures from one address cannot lock the owner out from another (D29).
 
 ## 4. Sync
 

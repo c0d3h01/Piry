@@ -40,7 +40,7 @@ The Worker uses a 20-line regex router instead of Hono: the API is small and eve
 Prelogin and login do not reveal whether an email exists. Registration does (409 `email_taken`), and so does `POST /v1/users/key` for signed-in users, since sharing needs it. Accepted trade-off; revisit with email verification.
 
 ## D13. Rate limiting in D1
-Superseded by D27 for the keys and caps.
+Superseded by D29 for the keys and caps.
 
 Failed logins and recovery attempts are limited to 10 per email per 15 minutes in a D1 table. This needs no extra binding. A Cloudflare rate-limiting rule on `/v1/login` per IP is recommended at deploy time as well.
 
@@ -91,11 +91,11 @@ Harshal's ask: no login at startup; secrets are stored on the device by default.
 - The extension has no recovery-key reset screen yet (Android and desktop do). Biometric unlock stays Android-only (D18).
 - Installs that were already signed in keep working: their stored prelogin params and bundle are turned into a local header on first launch.
 
-## D27. Rate limits keyed by email and IP, with a per-IP cap
+## D29. Rate limits keyed by email and IP, with a per-IP cap
 D13 keyed failures by email alone, so anyone could lock an owner out by failing 10 logins with their email. Failures are now keyed by email and client IP together, and each IP also has a cap of 100 login and recover attempts across all emails (design.md §3.1). There is no global per-email cap, because a botnet could use one to lock out any account. Many IPs can therefore guess one account's password in parallel. Each guess still costs the attacker one Argon2id run, and the WAF rule from security-review.md is the second line. Each limit is a single upsert with `RETURNING count`, so parallel requests cannot pass a cap. To go back to per-email limits, change the key in `verify` in `backend/src/auth.ts`.
 
-## D28. Backup uploads need Content-Length
+## D30. Backup uploads need Content-Length
 `PUT /v1/backups/:id` streams the body to R2 through a `FixedLengthStream` instead of buffering up to 64 MiB in the Worker. R2 needs the length up front, so a request without `Content-Length` gets `411`, and one whose body does not match it gets `400`. Every client sends a fixed-size body, so none is affected. To drop the requirement, buffer the body with `readBody` again and accept the memory cost.
 
-## D29. A member can leave a share
+## D31. A member can leave a share
 A member deletes their own membership with `DELETE /v1/shares/:id/members/:own_account_id`. The owner cannot leave. Ownership transfer and share deletion are future work. The server does not force key rotation when a member leaves. As with a removal, the owner client should rotate the share key (design.md §5).
