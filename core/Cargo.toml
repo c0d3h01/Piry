@@ -15,7 +15,7 @@ sha2 = "0.10"
 hmac = "0.12"
 sha1 = "0.10"
 rand_core = { version = "0.6", features = ["getrandom"] }
-zeroize = { version = "1", features = ["derive"] }
+zeroize = { version = "1", features = ["derive", "serde"] }
 subtle = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
