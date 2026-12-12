@@ -69,7 +69,7 @@ class AutofillUnlockActivity : FragmentActivity() {
     private fun finishWithDatasets() {
         @Suppress("DEPRECATION")
         val structure: AssistStructure? = intent.getParcelableExtra(AutofillManager.EXTRA_ASSIST_STRUCTURE)
-        val form = structure?.let { AutofillParser.parse(it) }
+        val form = structure?.let { AutofillParser.parse(it, packageManager) }
         val client = Vault.client
         val response = if (form != null && client != null) PiryAutofillService.buildResponse(this, client, form) else null
         setResult(RESULT_OK, Intent().putExtra(AutofillManager.EXTRA_AUTHENTICATION_RESULT, response))
