@@ -126,3 +126,10 @@ Every desktop command used to hold one mutex for its whole run, so a sync stuck 
 ## D34. Desktop asks for the master password before erasing the vault or exporting plaintext
 An unlocked window was enough to delete a vault that may exist nowhere else, or to write every password to Downloads in plain text. Both now take the master password, checked with Argon2id against the stored header outside the state lock. Exports (plaintext and encrypted) are created new with mode 0600 on Unix and never overwrite an existing file. The extension and Android still ask for a second click only; PR8 brings them in line.
 - Reverse: drop the `check_password` calls in `App::erase` and `App::export`.
+
+## D35. The core owns the item schema and the shared defaults
+Each client kept its own field list per item type, its own list of fields to mask, its own type labels, and its own generator, auto-lock and clipboard settings. The lists had drifted. No client masked an API key's `key`, and the extension did not mask an empty TOTP field.
+- `core/src/schema.rs` holds them once (design.md §2.1). Desktop, the extension and Android read it at startup.
+- Visible changes: the API key's `key` is masked, and desktop and Android edit it in a password field. Labels are the core's, so the login's `uris` reads "websites" in detail views, the extension's copy notices read "exp month" rather than "exp_month", and Android's "Websites (one per line)" is now "websites (one per line)".
+- There is no separate multi-line flag. A `list` field is the only kind that takes several lines.
+- Reverse: change a label or a flag in `schema.rs`. To let one client differ, add an override in that client instead of copying the table back.

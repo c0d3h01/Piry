@@ -72,6 +72,8 @@ Turning on sync is opt-in (decisions.md D26):
 ```
 `type` is one of `login`, `password` (standalone passphrase), `card`, `identity`, `note`, `api_key`, each with its own sub-object. Unknown fields are preserved on round-trip so older clients do not drop data.
 
+`core/src/schema.rs` lists each type's label and the fields of its sub-object. A field has a key, a label, a secret flag, and an input kind: `text`, `generated` (offers the password generator), `list` (one value per line), or `totp`. The same module holds the defaults every client shares: generated passwords of 20 characters with symbols, auto-lock after 5 minutes idle, and the clipboard cleared after 30 seconds. Clients build their forms and detail views from it and mask every secret field. They read it with `item_schema()` (UniFFI), `itemSchema()` (wasm), or the desktop `schema` command.
+
 ### 2.2 D1 schema (server)
 - `accounts(id, email UNIQUE, kdf JSON, salt, auth_hash, recovery_auth_hash, wrapped_by_password, wrapped_by_recovery, public_key, wrapped_private_key, created_at)`
 - `sessions(token_hash PK, account_id, expires_at, kind)` (`kind`: `session` or `recovery`)
