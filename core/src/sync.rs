@@ -280,6 +280,34 @@ impl Vault {
         report
     }
 
+    /// Forget everything the server told us: the cursor, revisions and shares.
+    /// Own items stay, as unsynced local edits, so a later sign-in uploads them.
+    /// Items in shares are dropped, since their keys came from the server.
+    pub fn detach(&mut self) {
+        let mut pending = BTreeMap::new();
+        for (id, share) in self.ids() {
+            if share.is_some() {
+                continue;
+            }
+            if let Some((None, false, Some(wrapped_key), Some(ciphertext))) = self.current(&id) {
+                pending.insert(
+                    id,
+                    PushOp {
+                        base_rev: 0,
+                        share_id: None,
+                        deleted: false,
+                        wrapped_key: Some(wrapped_key),
+                        ciphertext: Some(ciphertext),
+                    },
+                );
+            }
+        }
+        *self = Vault {
+            pending,
+            ..Vault::default()
+        };
+    }
+
     /// Ops to send, in id order.
     pub fn push_ops(&self) -> Vec<(String, PushOp)> {
         self.pending

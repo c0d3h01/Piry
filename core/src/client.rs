@@ -109,7 +109,7 @@ impl Client {
         )
     }
 
-    fn from_keys(keys: Unlocked, cache: Option<&str>) -> Result<Client, Error> {
+    pub(crate) fn from_keys(keys: Unlocked, cache: Option<&str>) -> Result<Client, Error> {
         let vault = match cache {
             Some(c) if !c.is_empty() => Vault::from_json(c)?,
             _ => Vault::default(),
@@ -239,6 +239,38 @@ impl Client {
         }
         warnings.extend(pull(self, http)?);
         Ok(warnings)
+    }
+
+    /// True when both clients hold the same account key (same vault or account).
+    pub fn same_account(&self, other: &Client) -> bool {
+        self.keys.account_key == other.keys.account_key
+    }
+
+    /// After signing in to a sync account from a device that already has a local
+    /// vault: bring the local items into this (server) client. If the local vault
+    /// already belongs to this account its cache is reused as-is; otherwise the
+    /// local vault's own items are re-encrypted here as new items, which the next
+    /// sync uploads. Items the local vault held in shares are not copied.
+    /// Returns how many items were copied.
+    pub fn merge_local(&mut self, local: &Client) -> Result<usize, Error> {
+        if self.same_account(local) {
+            self.vault = local.vault.clone();
+            return Ok(0);
+        }
+        let own: Vec<Item> = local
+            .vault
+            .ids()
+            .into_iter()
+            .filter(|(_, share)| share.is_none())
+            .filter_map(|(id, _)| local.get(&id).ok())
+            .collect();
+        self.add_all(&own)
+    }
+
+    /// Drop all server state (cursor, revisions, shares) and keep own items as
+    /// unsynced edits, so they upload to a new account.
+    pub fn detach_sync(&mut self) {
+        self.vault.detach();
     }
 
     /// Import an export file from another manager as new items. Returns how many were added.

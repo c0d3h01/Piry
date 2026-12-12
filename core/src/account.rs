@@ -13,8 +13,8 @@ const INFO_AUTH: &str = "piry/v1/auth";
 const INFO_KEK: &str = "piry/v1/kek";
 const INFO_RECOVERY_AUTH: &str = "piry/v1/recovery-auth";
 const INFO_RECOVERY_KEK: &str = "piry/v1/recovery-kek";
-const AAD_ACCOUNT_KEY: &[u8] = b"piry/v1/account-key";
-const AAD_PRIVATE_KEY: &[u8] = b"piry/v1/private-key";
+pub(crate) const AAD_ACCOUNT_KEY: &[u8] = b"piry/v1/account-key";
+pub(crate) const AAD_PRIVATE_KEY: &[u8] = b"piry/v1/private-key";
 
 /// What the server needs to create an account. All fields are base64; none is secret
 /// to the server except `auth_key`/`recovery_auth`, which it stores only as SHA-256.
@@ -135,6 +135,19 @@ pub fn derive_recovery_keys(recovery_key: &Key) -> RecoveryKeys {
         auth: crypto::hkdf(recovery_key, INFO_RECOVERY_AUTH),
         kek: crypto::hkdf(recovery_key, INFO_RECOVERY_KEK),
     }
+}
+
+/// A fresh recovery key for an existing account key: `(shown_once, recovery_auth_b64,
+/// wrapped_by_recovery_b64)`. Used when a local vault turns on sync, so the
+/// server-side recovery credential is never derived from a key that sat in a local file.
+pub fn new_recovery(account_key: &Key) -> (String, String, String) {
+    let recovery_key = Key::random();
+    let rk = derive_recovery_keys(&recovery_key);
+    (
+        format_recovery_key(&recovery_key),
+        rk.auth.to_b64(),
+        b64(&crypto::wrap_key(&rk.kek, account_key, AAD_ACCOUNT_KEY)),
+    )
 }
 
 /// Create a new account. Returns what to send to the server, the recovery key to

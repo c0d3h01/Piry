@@ -1,4 +1,4 @@
-//! Piry core: vault format, crypto, sync protocol, import/export.
+//! Piry core: vault format, crypto, local vault, optional sync protocol, import/export.
 //!
 //! Every platform links this crate. It never logs, and its errors never carry secret values.
 #![forbid(unsafe_code)]
@@ -8,6 +8,7 @@ pub mod client;
 pub mod crypto;
 pub mod generator;
 pub mod item;
+pub mod local;
 pub mod sync;
 pub mod totp;
 pub mod transfer;
