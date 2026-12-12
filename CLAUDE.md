@@ -6,7 +6,7 @@ Guidance for working in this repository.
 
 A zero-knowledge secrets manager: logins (with TOTP), passphrases, cards, identities, notes and API keys. Pre-release (v0.1), not independently audited.
 
-- **Local-first.** The vault lives on the device and unlocks offline from the master password. There is no login at startup. Cloud sync is opt-in, turned on later from settings ("Turn on sync" or "I already use Piry sync"). See docs/decisions.md D26 and `core/src/local.rs`. (Until the `feat/local-first-vault` PR merges, `main` still has the older sync-account-first flow; new work should assume local-first.)
+- **Local-first.** The vault lives on the device and unlocks offline from the master password. There is no login at startup. Cloud sync is opt-in, turned on later from settings ("Turn on sync" or "I already use Piry sync"). See docs/decisions.md D26 and `core/src/local.rs`.
 - **Zero-knowledge.** Everything is encrypted on the device. The server (Cloudflare Worker + D1 + R2) only ever stores ciphertext, wrapped keys and hashes.
 - **One shared Rust core** (`core/`) used by every client through bindings. Platform code holds UI, storage and networking, never crypto.
 
