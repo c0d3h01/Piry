@@ -31,8 +31,8 @@ async function send(type, args = {}) {
 async function copy(label, value) {
   await navigator.clipboard.writeText(value);
   toast(`${label} copied`);
-  // shortcut: the popup closes on blur, so this clear only runs if it stays open 30 s; a background clipboard clear needs an offscreen document.
-  setTimeout(() => navigator.clipboard.writeText("").catch(() => {}), 30_000);
+  // shortcut: the popup closes on blur, so this clear only runs if it stays open that long; a background clipboard clear needs an offscreen document.
+  setTimeout(() => navigator.clipboard.writeText("").catch(() => {}), schema.defaults.clipboard_clear_secs * 1000);
 }
 
 async function activeTab() {
@@ -40,7 +40,11 @@ async function activeTab() {
   return tab;
 }
 
+// Item types, their fields and the shared defaults, from the core.
+let schema;
+
 async function route() {
+  schema ??= await send("schema");
   const s = await send("status");
   if (!s.setUp) return setupView();
   if (!s.unlocked) return lockedView(s);
@@ -165,16 +169,18 @@ async function mainView(status) {
 async function detailView(id, tab) {
   const it = await send("get", { id });
   const sub = it[it.type] ?? {};
+  const fields = schema.kinds.find((k) => k.kind === it.type)?.fields ?? [];
   const rows = [];
-  const line = (label, value) =>
-    rows.push(h("li", {}, h("span", { class: "name" }, label.replace(/_/g, " "), h("small", { text: ["password", "secret", "number", "code"].includes(label) ? "••••••••" : value })),
+  const line = (label, value, secret = false) =>
+    rows.push(h("li", {}, h("span", { class: "name" }, label.replace(/_/g, " "), h("small", { text: secret ? "••••••••" : value })),
       h("button", { class: "ghost", onclick: () => copy(label, value) }, "Copy")));
   for (const [k, v] of Object.entries(sub)) {
-    if (k === "totp" && v) {
+    const f = fields.find((x) => x.key === k);
+    if (f?.input === "totp" && v) {
       const c = await send("totp", { id }).catch(() => null);
       if (c) line(`code (${c.remaining}s)`, c.code);
-    } else if (Array.isArray(v)) v.forEach((x) => line(k, x));
-    else line(k, String(v));
+    } else if (Array.isArray(v)) v.forEach((x) => line(f?.label ?? k, x));
+    else line(f?.label ?? k, String(v), f?.secret);
   }
   if (it.notes) line("notes", it.notes);
   app.replaceChildren(h("button", { class: "ghost", onclick: () => mainView() }, "← Back"), h("h2", { text: it.name }), h("ul", {}, ...rows));

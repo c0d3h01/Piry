@@ -6,8 +6,9 @@ import init, * as piry from "../pkg/piry_wasm.js";
 import { apiCall, apiJson, sync } from "./sync.js";
 import { fillForm } from "./fill.js";
 
-const AUTO_LOCK_MINUTES = 5;
 const ready = init();
+// Item types, their fields and the shared defaults, from the core.
+const schema = ready.then(() => JSON.parse(piry.itemSchema()));
 let client = null;
 
 const local = chrome.storage.local;
@@ -35,11 +36,12 @@ async function remember(c) {
   const key = c.accountKey();
   await session.set({ accountKey: b64(key) });
   key.fill(0);
-  touch();
+  await touch();
 }
 
-function touch() {
-  chrome.alarms.create("autolock", { delayInMinutes: AUTO_LOCK_MINUTES });
+async function touch() {
+  const { defaults } = await schema;
+  chrome.alarms.create("autolock", { delayInMinutes: defaults.auto_lock_secs / 60 });
 }
 
 async function lock() {
@@ -67,7 +69,7 @@ async function save() {
 async function requireClient() {
   const c = await getClient();
   if (!c) throw new Error("locked");
-  touch();
+  await touch();
   return c;
 }
 
@@ -78,6 +80,8 @@ async function ensureHostPermission(server) {
 }
 
 const handlers = {
+  schema: () => schema,
+
   async status() {
     const p = await prefs();
     return {
@@ -212,8 +216,8 @@ const handlers = {
   },
 
   async generate() {
-    await ready;
-    return piry.generatePassword(20, true);
+    const { defaults } = await schema;
+    return piry.generatePassword(defaults.password_length, defaults.password_symbols);
   },
 
   /** Fill the active tab's top frame, only if the item matches the tab's URL right now. */
