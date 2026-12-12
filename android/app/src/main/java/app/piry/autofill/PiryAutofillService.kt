@@ -28,6 +28,8 @@ class PiryAutofillService : AutofillService() {
         val structure = request.fillContexts.last().structure
         val form = AutofillParser.parse(structure, packageManager)
         if (form == null || form.packageName == packageName || !Vault.isSetUp) return callback.onSuccess(null)
+        // Any app can trigger a fill request, so it never counts as activity.
+        Vault.checkAutoLock()
         val client = Vault.client
         if (client != null) return callback.onSuccess(buildResponse(this, client, form))
         val intent = Intent(this, AutofillUnlockActivity::class.java)

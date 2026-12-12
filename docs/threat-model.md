@@ -51,6 +51,7 @@
 ### A8. Malicious app on the device (Android autofill)
 - An app can report any web domain to the autofill service. Piry trusts the reported domain only from pinned browsers whose signing certificate Android confirms (decisions.md D27). Every other app is matched by its package name (`androidapp://<package>`).
 - The page's own scheme is kept, so an `https` login is not offered on an `http` page.
+- A fill request does not count as activity, so an app that keeps asking cannot hold the vault open past auto-lock.
 
 ## Non-goals (v1)
 - Hiding metadata (who shares with whom, item counts, timing).

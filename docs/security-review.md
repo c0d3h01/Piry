@@ -18,6 +18,7 @@ This is a self-review by the team that built the code, not an independent audit.
 | Extension worker accepted messages from any tab with the extension's id. | Accepts only senders whose URL is under the extension's own origin. |
 | Android autofill trusted the `webDomain` reported by any app, so a malicious app could claim a bank's domain and get its login. | `webDomain` is trusted only from pinned browsers whose signing certificate matches (D27, `TrustedBrowsersTest`, `FillTargetTest`). |
 | Android autofill turned every page into `https://`, so an `https` login could be offered on an `http` page. | The page's own scheme is kept (`FillTargetTest`). |
+| The Android autofill service filled from an unlocked vault after the auto-lock deadline had passed, and the deadline used the wall clock. | The service locks an idle vault before it fills. A fill request does not count as activity, and the deadline uses `SystemClock.elapsedRealtime()` (`AutoLockTest`). |
 
 ## Reviewed and accepted
 - **RUSTSEC-2026-0620** (curve25519-dalek 4.1.3, AVX-512 backend). That backend is only compiled on nightly Rust, and the bug is in multiscalar multiplication, which X25519 sealed boxes do not use. We build on stable. Recorded in `.cargo/audit.toml`. Clears when crypto_box 0.10 is stable.
