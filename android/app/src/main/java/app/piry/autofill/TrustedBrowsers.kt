@@ -3,7 +3,7 @@ package app.piry.autofill
 import android.content.pm.PackageManager
 
 /**
- * Browsers whose reported web domain autofill trusts (docs/decisions.md D27). Any app can put
+ * Browsers whose reported web domain autofill trusts (docs/decisions.md D28). Any app can put
  * any webDomain in its view tree, so trust needs both the package name and the SHA-256 of its
  * release signing certificate, as published in Google's list of privileged browsers
  * (https://www.gstatic.com/gpm-passkeys-privileged-apps/apps.json).

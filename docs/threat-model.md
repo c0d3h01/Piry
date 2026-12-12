@@ -49,7 +49,7 @@
 - Only audited or widely reviewed crypto crates (RustCrypto `argon2`, `chacha20poly1305`, `crypto_box`, `hkdf`, `sha2`, `hmac`). Lockfiles committed; CI uses `--locked` / `npm ci`.
 
 ### A8. Malicious app on the device (Android autofill)
-- An app can report any web domain to the autofill service. Piry trusts the reported domain only from pinned browsers whose signing certificate Android confirms (decisions.md D27). Every other app is matched by its package name (`androidapp://<package>`).
+- An app can report any web domain to the autofill service. Piry trusts the reported domain only from pinned browsers whose signing certificate Android confirms (decisions.md D28). Every other app is matched by its package name (`androidapp://<package>`).
 - The page's own scheme is kept, so an `https` login is not offered on an `http` page.
 - A fill request does not count as activity, so an app that keeps asking cannot hold the vault open past auto-lock.
 
