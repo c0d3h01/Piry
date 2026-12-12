@@ -9,12 +9,12 @@ use crate::Error;
 
 pub const MIN_PASSWORD_CHARS: usize = 12;
 
-const INFO_AUTH: &str = "pity/v1/auth";
-const INFO_KEK: &str = "pity/v1/kek";
-const INFO_RECOVERY_AUTH: &str = "pity/v1/recovery-auth";
-const INFO_RECOVERY_KEK: &str = "pity/v1/recovery-kek";
-const AAD_ACCOUNT_KEY: &[u8] = b"pity/v1/account-key";
-const AAD_PRIVATE_KEY: &[u8] = b"pity/v1/private-key";
+const INFO_AUTH: &str = "piry/v1/auth";
+const INFO_KEK: &str = "piry/v1/kek";
+const INFO_RECOVERY_AUTH: &str = "piry/v1/recovery-auth";
+const INFO_RECOVERY_KEK: &str = "piry/v1/recovery-kek";
+const AAD_ACCOUNT_KEY: &[u8] = b"piry/v1/account-key";
+const AAD_PRIVATE_KEY: &[u8] = b"piry/v1/private-key";
 
 /// What the server needs to create an account. All fields are base64; none is secret
 /// to the server except `auth_key`/`recovery_auth`, which it stores only as SHA-256.
@@ -259,8 +259,8 @@ mod tests {
         assert_eq!(pk.auth_key.to_b64(), AUTH_VECTOR);
         assert_eq!(pk.kek.to_b64(), KEK_VECTOR);
     }
-    const AUTH_VECTOR: &str = "U50z++gtz2SAU2ABI7BxI/2l+ftjDD+nWeJmuvTCV28=";
-    const KEK_VECTOR: &str = "wUr6agZdEt5SK5AydS3MwrVTOBKyk88mykrOSCLnF08=";
+    const AUTH_VECTOR: &str = "ZjVrzyMIgnbbuqQG6FKTf4kmPiWkBlJ/ym96OwKkovs=";
+    const KEK_VECTOR: &str = "zOwTiE8vVTiBb1XhqiM37Ea9xemIiwWPP10/Cub+nhE=";
 
     #[test]
     fn register_login_unlock_roundtrip() {

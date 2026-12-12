@@ -1,10 +1,10 @@
-package app.pity
+package app.piry
 
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Minimal HTTPS client for the Pity API (docs/design.md §3). Never logs bodies. */
+/** Minimal HTTPS client for the Piry API (docs/design.md §3). Never logs bodies. */
 class Api(private val baseUrl: String, private val token: String? = null) {
 
     /** `body` is kept for 409 handling; it is not part of the message so it never reaches logs. */

@@ -1,7 +1,7 @@
-// Pity background service worker: holds the unlocked vault and talks to the server.
+// Piry background service worker: holds the unlocked vault and talks to the server.
 // Only the popup may call it (content scripts are rejected). Plaintext leaves here only
 // for the one item the user asked to view, copy or fill.
-import init, * as pity from "../pkg/pity_wasm.js";
+import init, * as piry from "../pkg/piry_wasm.js";
 import { apiCall, apiJson, sync } from "./sync.js";
 import { fillForm } from "./fill.js";
 
@@ -47,7 +47,7 @@ async function getClient() {
   const { accountKey } = await session.get("accountKey");
   if (!accountKey) return null;
   const p = await prefs();
-  client = pity.openWithAccountKey(unb64(accountKey), JSON.stringify(p.bundle), p.cache ?? null);
+  client = piry.openWithAccountKey(unb64(accountKey), JSON.stringify(p.bundle), p.cache ?? null);
   return client;
 }
 
@@ -83,7 +83,7 @@ const handlers = {
   async register({ server, email, password }) {
     await ready;
     if (!(await ensureHostPermission(server))) throw new Error("permission for this server was not granted");
-    const r = pity.register(email, password);
+    const r = piry.register(email, password);
     const reg = JSON.parse(r.registration);
     await apiJson(server, null, "POST", "/v1/register", r.registration);
     const login = await apiJson(server, null, "POST", "/v1/login", JSON.stringify({ email: reg.email, auth_key: reg.auth_key }));
@@ -96,7 +96,7 @@ const handlers = {
     if (!(await ensureHostPermission(server))) throw new Error("permission for this server was not granted");
     const e = email.trim().toLowerCase();
     const prelogin = await apiJson(server, null, "POST", "/v1/prelogin", JSON.stringify({ email: e }));
-    const keys = pity.deriveLogin(password, JSON.stringify(prelogin));
+    const keys = piry.deriveLogin(password, JSON.stringify(prelogin));
     const login = await apiJson(server, null, "POST", "/v1/login", JSON.stringify({ email: e, auth_key: keys.authKey() }));
     await afterLogin(server, e, prelogin, login, keys.open(JSON.stringify(login.bundle), null));
     keys.free();
@@ -105,7 +105,7 @@ const handlers = {
   async unlock({ password }) {
     await ready;
     const p = await prefs();
-    const keys = pity.deriveLogin(password, JSON.stringify(p.prelogin));
+    const keys = piry.deriveLogin(password, JSON.stringify(p.prelogin));
     try {
       await remember(keys.open(JSON.stringify(p.bundle), p.cache ?? null));
     } catch {
@@ -157,12 +157,12 @@ const handlers = {
 
   async totp({ id }) {
     const it = JSON.parse((await requireClient()).get(id));
-    return JSON.parse(pity.totp(it.login?.totp ?? "", Date.now() / 1000));
+    return JSON.parse(piry.totp(it.login?.totp ?? "", Date.now() / 1000));
   },
 
   async generate() {
     await ready;
-    return pity.generatePassword(20, true);
+    return piry.generatePassword(20, true);
   },
 
   /** Fill the active tab's top frame, only if the item matches the tab's URL right now. */
@@ -170,7 +170,7 @@ const handlers = {
     const c = await requireClient();
     const tab = await chrome.tabs.get(tabId);
     const login = JSON.parse(c.get(id)).login;
-    if (!tab.url || !login || !login.uris?.some((u) => pity.uriMatches(u, tab.url))) throw new Error("this login does not match the page");
+    if (!tab.url || !login || !login.uris?.some((u) => piry.uriMatches(u, tab.url))) throw new Error("this login does not match the page");
     const [res] = await chrome.scripting.executeScript({
       target: { tabId, frameIds: [0] },
       func: fillForm,

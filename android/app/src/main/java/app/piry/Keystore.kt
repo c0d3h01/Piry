@@ -1,4 +1,4 @@
-package app.pity
+package app.piry
 
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
@@ -18,8 +18,8 @@ import javax.crypto.spec.GCMParameterSpec
  * - [DEVICE]: no user auth. Wraps the session token at rest (defense in depth).
  */
 object Keystore {
-    const val BIOMETRIC = "pity_biometric_v1"
-    const val DEVICE = "pity_device_v1"
+    const val BIOMETRIC = "piry_biometric_v1"
+    const val DEVICE = "piry_device_v1"
     private const val TRANSFORM = "AES/GCM/NoPadding"
 
     private val ks: KeyStore get() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

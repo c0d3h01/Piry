@@ -1,6 +1,6 @@
 [package]
-name = "pity-core"
-description = "Shared vault format, crypto, sync protocol and import/export for Pity"
+name = "piry-core"
+description = "Shared vault format, crypto, sync protocol and import/export for Piry"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,4 +1,4 @@
-# Pity threat model
+# Piry threat model
 
 ## Assets
 

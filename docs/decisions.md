@@ -74,3 +74,6 @@ Imports and backup restores create new items. Duplicates are possible; nothing e
 
 ## D24. Backups have their own password
 A backup is Argon2id + XChaCha20-Poly1305 under a separate backup password, so it can be restored on a fresh account and survives a master password change. Desktop saves to Downloads or uploads to R2 (`PUT /v1/backups/:id`). Android and the extension have the bindings but no UI for it yet.
+
+## D25. Project renamed from Pity to Piry
+Renamed everywhere, including the HKDF/AEAD domain strings (`piry/v1/...`), the backup format id and the app ids (`app.piry`). Nothing was deployed or released yet, so no data needed migrating. The pinned key-derivation vectors were recomputed with the independent Python cross-check.

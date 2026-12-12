@@ -1,4 +1,4 @@
-package app.pity.autofill
+package app.piry.autofill
 
 import android.app.assist.AssistStructure
 import android.text.InputType

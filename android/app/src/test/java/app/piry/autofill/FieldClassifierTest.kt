@@ -1,4 +1,4 @@
-package app.pity.autofill
+package app.piry.autofill
 
 import android.text.InputType
 import org.junit.Assert.assertEquals

@@ -1,6 +1,6 @@
-# Pity design
+# Piry design
 
-Pity is a zero-knowledge secrets manager. Every client links one Rust core (`core/`) that owns the vault format, all crypto, the sync protocol and import/export. The backend is a Cloudflare Worker with D1 (metadata + ciphertext) and R2 (encrypted backups). The server stores ciphertext only.
+Piry is a zero-knowledge secrets manager. Every client links one Rust core (`core/`) that owns the vault format, all crypto, the sync protocol and import/export. The backend is a Cloudflare Worker with D1 (metadata + ciphertext) and R2 (encrypted backups). The server stores ciphertext only.
 
 ## 1. Crypto
 
@@ -19,22 +19,22 @@ All primitives come from RustCrypto crates (see threat-model.md, A7). Constructi
 
 ```
 password ──NFC──▶ Argon2id(salt, params) ──▶ master_key (32 B)
-master_key ─HKDF "pity/v1/auth"──▶ auth_key   (sent at login; server stores SHA-256)
-master_key ─HKDF "pity/v1/kek"───▶ password_kek
+master_key ─HKDF "piry/v1/auth"──▶ auth_key   (sent at login; server stores SHA-256)
+master_key ─HKDF "piry/v1/kek"───▶ password_kek
 
-recovery_key (32 B random, shown once) ─HKDF "pity/v1/recovery-auth"─▶ recovery_auth
-recovery_key ─HKDF "pity/v1/recovery-kek"─▶ recovery_kek
+recovery_key (32 B random, shown once) ─HKDF "piry/v1/recovery-auth"─▶ recovery_auth
+recovery_key ─HKDF "piry/v1/recovery-kek"─▶ recovery_kek
 
 account_key (32 B random) wrapped twice:
-  wrapped_by_password = AEAD(password_kek, account_key, aad "pity/v1/account-key")
-  wrapped_by_recovery = AEAD(recovery_kek, account_key, aad "pity/v1/account-key")
+  wrapped_by_password = AEAD(password_kek, account_key, aad "piry/v1/account-key")
+  wrapped_by_recovery = AEAD(recovery_kek, account_key, aad "piry/v1/account-key")
 
 x25519 keypair: public key plaintext on server,
-  private key = AEAD(account_key, sk, aad "pity/v1/private-key")
+  private key = AEAD(account_key, sk, aad "piry/v1/private-key")
 
 item_key (32 B random per item)
-  item.wrapped_key = AEAD(container_key, item_key, aad "pity/v1/item-key|" + item_id)
-  item.ciphertext  = AEAD(item_key, json(item), aad "pity/v1/item|" + item_id)
+  item.wrapped_key = AEAD(container_key, item_key, aad "piry/v1/item-key|" + item_id)
+  item.ciphertext  = AEAD(item_key, json(item), aad "piry/v1/item|" + item_id)
   container_key = account_key for personal items, share_key for shared items
 
 share_key (32 B random per share), per member: sealed_box(member_public_key, share_key)
@@ -119,9 +119,9 @@ Errors: `{"error": "<code>"}` with no echo of input values. Request bodies are c
 Local storage on every client: the last sync response (ciphertext) plus the wrapped account key. Unlock = derive keys from the password, or release the account key from the OS keystore after biometrics.
 
 ## 7. Import, export, backups
-- Import parsers (core `import` module): Bitwarden JSON (unencrypted), Chrome CSV, Firefox CSV, 1Password CSV, LastPass CSV. Each maps to Pity items; unknown columns become custom fields.
-- Export: Bitwarden-compatible JSON (plaintext, with a warning) and Pity encrypted backup.
-- Encrypted backup format: JSON `{"format":"pity-backup","version":1,"kdf":{...},"salt":"...","data":"<envelope>"}` where `data` = AEAD(Argon2id(backup password), json(items), aad "pity/v1/backup"). Backups can be saved locally or uploaded to R2.
+- Import parsers (core `import` module): Bitwarden JSON (unencrypted), Chrome CSV, Firefox CSV, 1Password CSV, LastPass CSV. Each maps to Piry items; unknown columns become custom fields.
+- Export: Bitwarden-compatible JSON (plaintext, with a warning) and Piry encrypted backup.
+- Encrypted backup format: JSON `{"format":"piry-backup","version":1,"kdf":{...},"salt":"...","data":"<envelope>"}` where `data` = AEAD(Argon2id(backup password), json(items), aad "piry/v1/backup"). Backups can be saved locally or uploaded to R2.
 
 ## 8. Stack
 - Rust stable, RustCrypto crates (see section 1).
@@ -140,4 +140,4 @@ Local storage on every client: the last sync response (ciphertext) plus the wrap
 9. Security review pass and README.
 
 ## 10. Test vectors
-The core's tests check our wrappers against published vectors: RFC 9106 §5.3 (Argon2id), draft-irtf-cfrg-xchacha-03 §A.3.1 (XChaCha20-Poly1305, through the Pity envelope), RFC 5869 A.3 (HKDF-SHA256) and RFC 6238 Appendix B (TOTP, SHA-1/256/512). The password → `auth_key`/`kek` derivation is pinned by a vector that `core/tests/crosscheck_vectors.py` reproduces with libargon2 and pyca/cryptography.
+The core's tests check our wrappers against published vectors: RFC 9106 §5.3 (Argon2id), draft-irtf-cfrg-xchacha-03 §A.3.1 (XChaCha20-Poly1305, through the Piry envelope), RFC 5869 A.3 (HKDF-SHA256) and RFC 6238 Appendix B (TOTP, SHA-1/256/512). The password → `auth_key`/`kek` derivation is pinned by a vector that `core/tests/crosscheck_vectors.py` reproduces with libargon2 and pyca/cryptography.

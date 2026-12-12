@@ -5,7 +5,7 @@ mod vault;
 
 use std::sync::Mutex;
 
-use pity_core::item::Item;
+use piry_core::item::Item;
 use serde_json::{json, Value};
 use tauri::{Manager, State};
 use vault::{Res, Vault};
@@ -124,12 +124,12 @@ fn export_to_downloads(
             .unwrap_or(0);
         match kind.as_str() {
             "backup" => Ok((
-                format!("pity-backup-{secs}.json"),
+                format!("piry-backup-{secs}.json"),
                 c.create_backup(password.as_deref().unwrap_or(""))
                     .map_err(|e| e.to_string())?,
             )),
             "bitwarden" => Ok((
-                format!("pity-export-PLAINTEXT-{secs}.json"),
+                format!("piry-export-PLAINTEXT-{secs}.json"),
                 c.export_bitwarden(),
             )),
             _ => Err("unknown export kind".to_string()),
@@ -152,7 +152,7 @@ fn upload_backup(s: State<AppState>, password: String) -> Res<String> {
 
 #[tauri::command]
 fn totp(uri: String) -> Res<Value> {
-    let t = pity_core::totp::Totp::parse(&uri).map_err(|e| e.to_string())?;
+    let t = piry_core::totp::Totp::parse(&uri).map_err(|e| e.to_string())?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -162,7 +162,7 @@ fn totp(uri: String) -> Res<Value> {
 
 #[tauri::command]
 fn generate(length: usize, symbols: bool) -> String {
-    pity_core::generator::generate_password(length, symbols)
+    piry_core::generator::generate_password(length, symbols)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -193,5 +193,5 @@ pub fn run() {
             export_to_downloads
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Pity");
+        .expect("error while running Piry");
 }

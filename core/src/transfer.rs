@@ -314,7 +314,7 @@ struct BackupFile {
     data: String,
 }
 
-const BACKUP_AAD: &[u8] = b"pity/v1/backup";
+const BACKUP_AAD: &[u8] = b"piry/v1/backup";
 
 /// Encrypted, portable backup protected by its own password (Argon2id + XChaCha20-Poly1305).
 pub fn create_backup(items: &[Item], password: &str, kdf: KdfParams) -> Result<String, Error> {
@@ -323,7 +323,7 @@ pub fn create_backup(items: &[Item], password: &str, kdf: KdfParams) -> Result<S
     let key = crypto::argon2id(password, &salt, kdf)?;
     let plain = Zeroizing::new(serde_json::to_vec(items).expect("items serialize"));
     let file = BackupFile {
-        format: "pity-backup".into(),
+        format: "piry-backup".into(),
         version: 1,
         kdf,
         salt: b64(&salt),
@@ -337,7 +337,7 @@ pub fn open_backup(data: &str, password: &str) -> Result<Vec<Item>, Error> {
         return Err(Error::Format);
     }
     let f: BackupFile = serde_json::from_str(data).map_err(|_| Error::Format)?;
-    if f.format != "pity-backup" || f.version != 1 {
+    if f.format != "piry-backup" || f.version != 1 {
         return Err(Error::UnsupportedVersion);
     }
     // The file may come from anywhere: refuse absurd KDF params instead of hanging.

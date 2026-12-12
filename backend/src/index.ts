@@ -1,4 +1,4 @@
-// Pity API worker. Routes: docs/design.md §3.
+// Piry API worker. Routes: docs/design.md §3.
 import * as auth from "./auth";
 import * as backups from "./backups";
 import { HttpError, json } from "./util";

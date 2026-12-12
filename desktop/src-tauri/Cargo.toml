@@ -1,19 +1,19 @@
 [package]
-name = "pity-desktop"
-description = "Pity desktop app (macOS, Windows) on Tauri 2"
+name = "piry-desktop"
+description = "Piry desktop app (macOS, Windows) on Tauri 2"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [lib]
-name = "pity_desktop"
+name = "piry_desktop"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-pity-core = { path = "../../core" }
+piry-core = { path = "../../core" }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

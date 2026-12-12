@@ -9,7 +9,7 @@ import path from "node:path";
 import { apiCall, apiJson, sync } from "../src/sync.js";
 
 const require = createRequire(import.meta.url);
-const pity = require("../build/node-pkg/pity_wasm.js");
+const piry = require("../build/node-pkg/piry_wasm.js");
 const backend = path.resolve(import.meta.dirname, "../../backend");
 const PORT = 8787 + Math.floor(Math.random() * 1000);
 const server = `http://127.0.0.1:${PORT}`;
@@ -24,7 +24,7 @@ before(async () => {
       const p = spawn("npx", ["wrangler", ...args], { cwd: backend, stdio: "ignore" });
       p.on("exit", (c) => (c === 0 ? ok() : fail(new Error(`wrangler ${args[0]} exited ${c}`))));
     });
-  await run(["d1", "migrations", "apply", "pity", "--local", "--persist-to", persistDir]);
+  await run(["d1", "migrations", "apply", "piry", "--local", "--persist-to", persistDir]);
   wrangler = spawn("npx", ["wrangler", "dev", "--port", String(PORT), "--ip", "127.0.0.1", "--persist-to", persistDir], { cwd: backend, stdio: "ignore" });
   for (let i = 0; i < 120; i++) {
     try {
@@ -43,7 +43,7 @@ after(() => {
 
 async function login(email, password) {
   const prelogin = await apiJson(server, null, "POST", "/v1/prelogin", JSON.stringify({ email }));
-  const keys = pity.deriveLogin(password, JSON.stringify(prelogin));
+  const keys = piry.deriveLogin(password, JSON.stringify(prelogin));
   const res = await apiJson(server, null, "POST", "/v1/login", JSON.stringify({ email, auth_key: keys.authKey() }));
   return { client: keys.open(JSON.stringify(res.bundle), null), http: (m, p, b) => apiCall(server, res.token, m, p, b) };
 }
@@ -52,7 +52,7 @@ test("register, sync across two devices, conflict copy, wrong password", { timeo
   const email = `e2e-${Date.now()}@example.com`;
   const password = "correct horse battery staple";
 
-  const reg = pity.register(email, password);
+  const reg = piry.register(email, password);
   await apiJson(server, null, "POST", "/v1/register", reg.registration);
   assert.match(reg.recoveryKey, /^([A-Z2-7]{4}-){12}[A-Z2-7]{4}$/);
 
@@ -84,18 +84,18 @@ test("register, sync across two devices, conflict copy, wrong password", { timeo
 
   // Wrong password fails at login, not later.
   const prelogin = await apiJson(server, null, "POST", "/v1/prelogin", JSON.stringify({ email }));
-  const bad = pity.deriveLogin("wrong password here", JSON.stringify(prelogin));
+  const bad = piry.deriveLogin("wrong password here", JSON.stringify(prelogin));
   await assert.rejects(apiJson(server, null, "POST", "/v1/login", JSON.stringify({ email, auth_key: bad.authKey() })), /bad_credentials/);
 });
 
 test("import, plaintext export and encrypted backup through the wasm build", { timeout: 60_000 }, () => {
-  const reg = pity.register(`io-${Date.now()}@example.com`, "correct horse battery staple");
+  const reg = piry.register(`io-${Date.now()}@example.com`, "correct horse battery staple");
   const c = reg.takeClient();
   assert.equal(c.importItems("chrome_csv", "name,url,username,password\nGH,https://github.com,octo,pw1\n"), 1);
   assert.equal(JSON.parse(c.exportBitwarden()).items[0].login.password, "pw1");
   const backup = c.createBackup("backup password 123");
   assert.ok(!backup.includes("pw1"));
-  const fresh = pity.register(`io2-${Date.now()}@example.com`, "correct horse battery staple").takeClient();
+  const fresh = piry.register(`io2-${Date.now()}@example.com`, "correct horse battery staple").takeClient();
   assert.equal(fresh.restoreBackup(backup, "backup password 123"), 1);
   assert.throws(() => fresh.restoreBackup(backup, "wrong password 1234"), /decryption failed/);
 });

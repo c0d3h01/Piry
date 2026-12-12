@@ -1,12 +1,12 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Pity",
+  "productName": "Piry",
   "version": "0.1.0",
-  "identifier": "app.pity.desktop",
+  "identifier": "app.piry.desktop",
   "build": { "frontendDist": "../ui" },
   "app": {
     "withGlobalTauri": true,
-    "windows": [{ "title": "Pity", "width": 980, "height": 680, "minWidth": 720, "minHeight": 480 }],
+    "windows": [{ "title": "Piry", "width": 980, "height": 680, "minWidth": 720, "minHeight": 480 }],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
     }

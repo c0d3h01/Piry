@@ -1,4 +1,4 @@
-# Pity browser extension (Chrome, Edge, Firefox)
+# Piry browser extension (Chrome, Edge, Firefox)
 
 Manifest V3. The Rust core runs as WebAssembly in the background service worker; the popup is plain JS that renders with `textContent` only.
 

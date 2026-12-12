@@ -1,19 +1,19 @@
-//! wasm-bindgen surface over `pity_core::client` for the browser extension.
+//! wasm-bindgen surface over `piry_core::client` for the browser extension.
 //! Values cross as JSON strings; errors cross as plain messages without secrets.
 #![forbid(unsafe_code)]
 
-use pity_core::account::{AccountBundle, PasswordKeys};
-use pity_core::client::{self, Client, Prelogin};
-use pity_core::item::Item;
-use pity_core::sync::{RemoteItem, SyncResponse};
+use piry_core::account::{AccountBundle, PasswordKeys};
+use piry_core::client::{self, Client, Prelogin};
+use piry_core::item::Item;
+use piry_core::sync::{RemoteItem, SyncResponse};
 use wasm_bindgen::prelude::*;
 
-fn err(e: pity_core::Error) -> JsError {
+fn err(e: piry_core::Error) -> JsError {
     JsError::new(&e.to_string())
 }
 
 fn parse<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, JsError> {
-    serde_json::from_str(s).map_err(|_| err(pity_core::Error::Format))
+    serde_json::from_str(s).map_err(|_| err(piry_core::Error::Format))
 }
 
 fn to_json<T: serde::Serialize>(v: &T) -> String {
@@ -99,7 +99,7 @@ pub fn open_with_account_key(
 
 #[wasm_bindgen]
 pub fn totp(uri: &str, unix_secs: f64) -> Result<String, JsError> {
-    let t = pity_core::totp::Totp::parse(uri).map_err(err)?;
+    let t = piry_core::totp::Totp::parse(uri).map_err(err)?;
     let now = unix_secs as u64;
     Ok(format!(
         r#"{{"code":"{}","remaining":{}}}"#,
@@ -110,7 +110,7 @@ pub fn totp(uri: &str, unix_secs: f64) -> Result<String, JsError> {
 
 #[wasm_bindgen(js_name = generatePassword)]
 pub fn generate_password(length: usize, symbols: bool) -> String {
-    pity_core::generator::generate_password(length, symbols)
+    piry_core::generator::generate_password(length, symbols)
 }
 
 #[wasm_bindgen(js_name = uriMatches)]
