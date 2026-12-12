@@ -260,6 +260,26 @@ impl Vault {
     }
 }
 
+impl Vault {
+    pub fn upload_backup(&mut self, password: &str) -> Res<String> {
+        let token = self.token().ok_or("signed out: log in again")?;
+        let data = self.client()?.create_backup(password).map_err(core_err)?;
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let id = format!("backup-{secs}");
+        ok_json(http(
+            &self.prefs.server,
+            Some(&token),
+            "PUT",
+            &format!("/v1/backups/{id}"),
+            Some(&data),
+        )?)?;
+        Ok(id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

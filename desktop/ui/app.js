@@ -154,6 +154,7 @@ async function vaultView() {
         h("button", { class: "ghost", title: "Lock", onclick: async () => { await invoke("lock"); route(); } }, "🔒")),
       list,
       h("footer", { class: "row pad" }, kind, h("button", { onclick: () => editItem(detail, null, kind.value, refresh) }, "New"),
+        h("button", { class: "ghost", onclick: () => transferView(detail, refresh) }, "Import / Backup"),
         confirmButton("Log out", "Erase local data?", async () => { await invoke("logout"); route(); }))),
     detail,
   );
@@ -237,6 +238,39 @@ function editItem(pane, id, type, refresh, original = { type, name: "" }) {
     ...rows,
     h("div", { class: "row" }, h("label", { text: "notes" }), notes),
     h("div", { class: "row" }, h("button", { onclick: save }, "Save")),
+  );
+}
+
+function transferView(pane, refresh) {
+  clearInterval(totpTimer);
+  const format = h("select", {},
+    ...[["bitwarden_json", "Bitwarden (.json, unencrypted)"], ["chrome_csv", "Chrome (.csv)"], ["firefox_csv", "Firefox (.csv)"], ["onepassword_csv", "1Password (.csv)"], ["lastpass_csv", "LastPass (.csv)"]]
+      .map(([v, l]) => h("option", { value: v }, l)));
+  const file = h("input", { type: "file", accept: ".csv,.json" });
+  const backupPw = h("input", { type: "password", placeholder: "Backup password (12+ characters)" });
+  const restoreFile = h("input", { type: "file", accept: ".json" });
+  const restorePw = h("input", { type: "password", placeholder: "Backup password" });
+  const read = async (input) => {
+    if (!input.files[0]) throw new Error(toast("Choose a file first"));
+    return input.files[0].text();
+  };
+  const after = async (n, what) => { toast(`${what} ${n} item(s)`); await refresh(); invoke("sync").catch(() => {}); };
+  pane.replaceChildren(
+    h("h2", { text: "Import" }),
+    h("div", { class: "row" }, format, file),
+    h("div", { class: "row" }, h("button", { onclick: async () => after(await call("import_items", { format: format.value, data: await read(file) }), "Imported") }, "Import")),
+    h("p", { text: "Delete the export file from the other manager afterwards: it holds your passwords in plain text." }),
+    h("h2", { text: "Encrypted backup" }),
+    h("div", { class: "row" }, backupPw),
+    h("div", { class: "row" },
+      h("button", { onclick: async () => toast(`Saved ${await call("export_to_downloads", { kind: "backup", password: backupPw.value })}`) }, "Save to Downloads"),
+      h("button", { class: "ghost", onclick: async () => toast(`Uploaded ${await call("upload_backup", { password: backupPw.value })}`) }, "Upload to server")),
+    h("h2", { text: "Restore backup" }),
+    h("div", { class: "row" }, restoreFile, restorePw),
+    h("div", { class: "row" }, h("button", { onclick: async () => after(await call("restore_backup", { data: await read(restoreFile), password: restorePw.value }), "Restored") }, "Restore")),
+    h("h2", { text: "Plaintext export" }),
+    h("p", { text: "Bitwarden-compatible JSON with every password readable. Only for moving to another manager." }),
+    confirmButton("Export plaintext to Downloads", "Unencrypted. Sure?", async () => toast(`Saved ${await call("export_to_downloads", { kind: "bitwarden" })}`)),
   );
 }
 

@@ -188,6 +188,26 @@ impl WasmClient {
         self.0.resolve_conflict(id, current).map_err(err)
     }
 
+    #[wasm_bindgen(js_name = importItems)]
+    pub fn import_items(&mut self, format: &str, data: &str) -> Result<u32, JsError> {
+        Ok(self.0.import(format, data).map_err(err)? as u32)
+    }
+
+    #[wasm_bindgen(js_name = exportBitwarden)]
+    pub fn export_bitwarden(&self) -> String {
+        self.0.export_bitwarden()
+    }
+
+    #[wasm_bindgen(js_name = createBackup)]
+    pub fn create_backup(&self, password: &str) -> Result<String, JsError> {
+        self.0.create_backup(password).map_err(err)
+    }
+
+    #[wasm_bindgen(js_name = restoreBackup)]
+    pub fn restore_backup(&mut self, data: &str, password: &str) -> Result<u32, JsError> {
+        Ok(self.0.restore_backup(data, password).map_err(err)? as u32)
+    }
+
     /// Matching logins for a page URL, as summary JSON.
     #[wasm_bindgen(js_name = matchingLogins)]
     pub fn matching_logins(&self, page_url: &str) -> String {

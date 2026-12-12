@@ -299,6 +299,24 @@ impl PityClient {
         )
     }
 
+    /// `format`: bitwarden_json, chrome_csv, firefox_csv, onepassword_csv or lastpass_csv.
+    pub fn import_items(&self, format: String, data: String) -> Result<u32, PityError> {
+        Ok(self.lock().import(&format, &data)? as u32)
+    }
+
+    /// Plaintext. Warn the user before writing it anywhere.
+    pub fn export_bitwarden(&self) -> String {
+        self.lock().export_bitwarden()
+    }
+
+    pub fn create_backup(&self, password: String) -> Result<String, PityError> {
+        Ok(self.lock().create_backup(&password)?)
+    }
+
+    pub fn restore_backup(&self, data: String, password: String) -> Result<u32, PityError> {
+        Ok(self.lock().restore_backup(&data, &password)? as u32)
+    }
+
     pub fn own_fingerprint(&self) -> String {
         pity_core::crypto::fingerprint(&self.lock().public_key())
     }
