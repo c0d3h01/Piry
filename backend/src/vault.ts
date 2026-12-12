@@ -1,6 +1,6 @@
 // Items, sync and sharing (docs/design.md §3–§5). All payloads are opaque ciphertext.
 import type { Caller } from "./auth";
-import { HttpError, b64Field, id, int, json, now, optStr, readJson, str } from "./util";
+import { HttpError, b64Field, email, id, int, json, now, optStr, readJson, str } from "./util";
 
 interface ItemRow {
   id: string;
@@ -38,10 +38,10 @@ async function canAccess(env: Env, caller: Caller, item: ItemRow, write: boolean
   return r !== null && (!write || r !== "read");
 }
 
-async function bumpRev(env: Env): Promise<number> {
-  const r = await env.DB.prepare("UPDATE counters SET value = value + 1 WHERE name = 'rev' RETURNING value").first<{ value: number }>();
-  return r!.value;
-}
+// A write bumps the counter and stamps its rows with the new value in one batch (one transaction),
+// so a sync can never see the counter move before the rows it covers.
+const bumpRev = (env: Env) => env.DB.prepare("UPDATE counters SET value = value + 1 WHERE name = 'rev'");
+const CURRENT_REV = "(SELECT value FROM counters WHERE name = 'rev')";
 
 export async function sync(req: Request, env: Env, caller: Caller) {
   const since = Number(new URL(req.url).searchParams.get("since") ?? "0");
@@ -109,25 +109,27 @@ export async function writeItem(req: Request, env: Env, caller: Caller, itemId: 
 
   const ownerId = existing?.owner_id ?? caller.accountId;
   const [, write] = await env.DB.batch([
-    env.DB.prepare("UPDATE counters SET value = value + 1 WHERE name = 'rev'"),
+    bumpRev(env),
     env.DB.prepare(
       `INSERT INTO items (id, owner_id, share_id, rev, deleted, wrapped_key, ciphertext, updated_at)
-       VALUES (?1, ?2, ?3, (SELECT value FROM counters WHERE name = 'rev'), ?4, ?5, ?6, ?7)
+       VALUES (?1, ?2, ?3, ${CURRENT_REV}, ?4, ?5, ?6, ?7)
        ON CONFLICT(id) DO UPDATE SET share_id = excluded.share_id, rev = excluded.rev, deleted = excluded.deleted,
          wrapped_key = excluded.wrapped_key, ciphertext = excluded.ciphertext, updated_at = excluded.updated_at
-       WHERE items.rev = ?8`,
+       WHERE items.rev = ?8
+       RETURNING rev`,
     ).bind(itemId, ownerId, shareId, del ? 1 : 0, wrappedKey, ciphertext, now(), baseRev),
   ]);
-  if (write.meta.changes === 0) {
-    const current = await env.DB.prepare("SELECT * FROM items WHERE id = ?").bind(itemId).first<ItemRow>();
-    throw new HttpError(409, "conflict", { current: current && toWire(current) });
-  }
-  const row = await env.DB.prepare("SELECT rev FROM items WHERE id = ?").bind(itemId).first<{ rev: number }>();
-  return json({ rev: row!.rev });
+  // Read the rev from the write itself: a later write may already have replaced the row.
+  const written = (write.results as { rev: number }[])[0];
+  if (written) return json({ rev: written.rev });
+  const current = await env.DB.prepare("SELECT * FROM items WHERE id = ?").bind(itemId).first<ItemRow>();
+  // Check access again: the row may be another account's item created after the check above.
+  if (!current || !(await canAccess(env, caller, current, false))) throw new HttpError(404, "not_found");
+  throw new HttpError(409, "conflict", { current: toWire(current) });
 }
 
 export async function userKey(req: Request, env: Env) {
-  const e = (new URL(req.url).searchParams.get("email") ?? "").trim().toLowerCase();
+  const e = email(await readJson(req));
   const row = await env.DB.prepare("SELECT id, public_key FROM accounts WHERE email = ?").bind(e).first<{ id: string; public_key: string }>();
   if (!row) throw new HttpError(404, "not_found");
   return json({ account_id: row.id, public_key: row.public_key });
@@ -145,6 +147,7 @@ export async function createShare(req: Request, env: Env, caller: Caller) {
   const shareId = id(str(b, "id", 64));
   const members = b.members;
   if (!Array.isArray(members) || members.length === 0 || members.length > 100) throw new HttpError(400, "invalid_field", { field: "members" });
+  if (!members.every((m) => m !== null && typeof m === "object" && !Array.isArray(m))) throw new HttpError(400, "invalid_field", { field: "members" });
   const parsed = members.map((m: Record<string, unknown>) => ({
     accountId: str(m, "account_id", 64),
     sealedKey: b64Field(m, "sealed_key", SEALED_KEY_BYTES),
@@ -153,17 +156,16 @@ export async function createShare(req: Request, env: Env, caller: Caller) {
   const owners = parsed.filter((m) => m.role === "owner");
   if (owners.length !== 1 || owners[0].accountId !== caller.accountId) throw new HttpError(400, "invalid_field", { field: "members" });
   if (new Set(parsed.map((m) => m.accountId)).size !== parsed.length) throw new HttpError(400, "invalid_field", { field: "members" });
-  const rev = await bumpRev(env);
   try {
     await env.DB.batch([
+      bumpRev(env),
       env.DB.prepare("INSERT INTO shares (id, owner_id, created_at) VALUES (?, ?, ?)").bind(shareId, caller.accountId, now()),
       ...parsed.map((m) =>
-        env.DB.prepare("INSERT INTO share_members (share_id, account_id, sealed_key, role, joined_rev) VALUES (?,?,?,?,?)").bind(
+        env.DB.prepare(`INSERT INTO share_members (share_id, account_id, sealed_key, role, joined_rev) VALUES (?,?,?,?,${CURRENT_REV})`).bind(
           shareId,
           m.accountId,
           m.sealedKey,
           m.role,
-          rev,
         ),
       ),
     ]);
@@ -188,14 +190,14 @@ export async function putMember(req: Request, env: Env, caller: Caller, shareId:
   const r = memberRole(b.role);
   if ((r === "owner") !== (accountId === caller.accountId)) throw new HttpError(400, "invalid_field", { field: "role" });
   const sealedKey = b64Field(b, "sealed_key", SEALED_KEY_BYTES);
-  const rev = await bumpRev(env);
   try {
-    await env.DB.prepare(
-      `INSERT INTO share_members (share_id, account_id, sealed_key, role, joined_rev) VALUES (?1, ?2, ?3, ?4, ?5)
-       ON CONFLICT(share_id, account_id) DO UPDATE SET sealed_key = excluded.sealed_key, role = excluded.role, joined_rev = excluded.joined_rev`,
-    )
-      .bind(shareId, accountId, sealedKey, r, rev)
-      .run();
+    await env.DB.batch([
+      bumpRev(env),
+      env.DB.prepare(
+        `INSERT INTO share_members (share_id, account_id, sealed_key, role, joined_rev) VALUES (?1, ?2, ?3, ?4, ${CURRENT_REV})
+         ON CONFLICT(share_id, account_id) DO UPDATE SET sealed_key = excluded.sealed_key, role = excluded.role, joined_rev = excluded.joined_rev`,
+      ).bind(shareId, accountId, sealedKey, r),
+    ]);
   } catch (err) {
     if (String(err).includes("FOREIGN")) throw new HttpError(400, "unknown_account");
     throw err;
@@ -203,9 +205,11 @@ export async function putMember(req: Request, env: Env, caller: Caller, shareId:
   return json({ ok: true });
 }
 
+/** The owner removes a member, or a member removes themself (leaves). The owner cannot leave. */
 export async function deleteMember(env: Env, caller: Caller, shareId: string, accountId: string) {
-  await requireOwner(env, caller, id(shareId));
-  if (accountId === caller.accountId) throw new HttpError(400, "cannot_remove_owner");
+  id(shareId);
+  if (accountId !== caller.accountId) await requireOwner(env, caller, shareId);
+  else if ((await role(env, shareId, caller.accountId)) === "owner") throw new HttpError(400, "cannot_remove_owner");
   await env.DB.prepare("DELETE FROM share_members WHERE share_id = ? AND account_id = ?").bind(shareId, accountId).run();
   return json({ ok: true });
 }

@@ -3,8 +3,11 @@ import { HttpError, b64Field, email, json, now, randomToken, readJson, sha256Hex
 
 const SESSION_TTL = 30 * 24 * 3600;
 const RECOVERY_TTL = 10 * 60;
-const MAX_FAILURES = 10;
-const FAILURE_WINDOW = 15 * 60;
+// Rate limits share one fixed window, so cleanup() knows when a row is finished.
+const WINDOW = 15 * 60;
+const MAX_FAILURES = 10; // per email and client IP, or per account for /v1/password
+const MAX_ATTEMPTS_PER_IP = 100; // login and recover across all emails
+const MAX_REGISTRATIONS_PER_IP = 10;
 
 export const DEFAULT_KDF = { m: 65536, t: 3, p: 4 };
 // Same floor as the core's KdfParams::MIN, so the server never stores weaker params.
@@ -33,33 +36,42 @@ function kdf(o: Body) {
   return JSON.stringify({ m: k.m, t: k.t, p: k.p });
 }
 
-async function fakeSalt(env: Env, e: string): Promise<string> {
-  const secret = env.PRELOGIN_SECRET;
-  if (!secret) throw new HttpError(500, "server_misconfigured");
+async function fakeSalt(secret: string, e: string): Promise<string> {
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(e)));
   return btoa(String.fromCharCode(...mac.slice(0, 16)));
 }
 
 export async function prelogin(req: Request, env: Env) {
+  // Fail before the lookup, so a missing secret cannot tell known emails from unknown ones.
+  const secret = env.PRELOGIN_SECRET;
+  if (!secret) throw new HttpError(500, "server_misconfigured");
   const e = email(await readJson(req));
   const row = await env.DB.prepare("SELECT kdf, salt FROM accounts WHERE email = ?").bind(e).first<{ kdf: string; salt: string }>();
   if (row) return json({ kdf: JSON.parse(row.kdf), salt: row.salt });
-  return json({ kdf: DEFAULT_KDF, salt: await fakeSalt(env, e) });
+  return json({ kdf: DEFAULT_KDF, salt: await fakeSalt(secret, e) });
 }
 
-const MAX_REGISTRATIONS_PER_IP = 10;
+/** Count one attempt against `key` in the current window and refuse it with 429 once the count passes `max`. One statement, so parallel requests cannot slip past the cap. */
+async function hit(env: Env, key: string, max: number) {
+  const row = await env.DB.prepare(
+    `INSERT INTO login_attempts (key, window_start, count) VALUES (?1, ?2, 1)
+     ON CONFLICT(key) DO UPDATE SET
+       count = CASE WHEN window_start > ?2 - ?3 THEN count + 1 ELSE 1 END,
+       window_start = CASE WHEN window_start > ?2 - ?3 THEN window_start ELSE ?2 END
+     RETURNING count`,
+  )
+    .bind(key, now(), WINDOW)
+    .first<{ count: number }>();
+  if (row!.count > max) throw new HttpError(429, "rate_limited");
+}
+
+// CF-Connecting-IP is set by Cloudflare's edge. Local dev and tests have none, so per-IP caps do not apply there.
+const clientIp = (req: Request) => req.headers.get("cf-connecting-ip");
 
 export async function register(req: Request, env: Env) {
-  // Cap account creation per client IP (CF-Connecting-IP is set by Cloudflare's edge).
-  // Local dev and tests have no such header and are not limited.
-  const ip = req.headers.get("cf-connecting-ip");
-  if (ip) {
-    const ipKey = `register:${ip}`;
-    const row = await env.DB.prepare("SELECT window_start, count FROM login_attempts WHERE key = ?").bind(ipKey).first<{ window_start: number; count: number }>();
-    if (row && row.window_start > now() - FAILURE_WINDOW && row.count >= MAX_REGISTRATIONS_PER_IP) throw new HttpError(429, "rate_limited");
-    await recordFailure(env, ipKey);
-  }
+  const ip = clientIp(req);
+  if (ip) await hit(env, `register:${ip}`, MAX_REGISTRATIONS_PER_IP);
   const b = await readJson(req);
   const e = email(b);
   const accountId = crypto.randomUUID();
@@ -91,26 +103,7 @@ export async function register(req: Request, env: Env) {
   return json({ account_id: accountId }, 201);
 }
 
-async function checkRateLimit(env: Env, key: string) {
-  const row = await env.DB.prepare("SELECT window_start, count FROM login_attempts WHERE key = ?").bind(key).first<{ window_start: number; count: number }>();
-  if (row && row.window_start > now() - FAILURE_WINDOW && row.count >= MAX_FAILURES) throw new HttpError(429, "rate_limited");
-}
-
-async function recordFailure(env: Env, key: string) {
-  const t = now();
-  await env.DB.prepare(
-    `INSERT INTO login_attempts (key, window_start, count) VALUES (?1, ?2, 1)
-     ON CONFLICT(key) DO UPDATE SET
-       count = CASE WHEN window_start > ?2 - ?3 THEN count + 1 ELSE 1 END,
-       window_start = CASE WHEN window_start > ?2 - ?3 THEN window_start ELSE ?2 END`,
-  )
-    .bind(key, t, FAILURE_WINDOW)
-    .run();
-}
-
 async function issueToken(env: Env, accountId: string, kind: Caller["kind"]) {
-  // Opportunistic cleanup so expired sessions do not pile up.
-  await env.DB.prepare("DELETE FROM sessions WHERE account_id = ? AND expires_at < ?").bind(accountId, now()).run();
   const token = randomToken();
   const ttl = kind === "session" ? SESSION_TTL : RECOVERY_TTL;
   await env.DB.prepare("INSERT INTO sessions (token_hash, account_id, kind, expires_at) VALUES (?,?,?,?)")
@@ -129,18 +122,22 @@ interface AccountRow {
   wrapped_private_key: string;
 }
 
-/** Verify a credential against a stored hash with rate limiting. Unknown emails fail the same way. */
-async function verify(env: Env, b: Body, field: "auth_key" | "recovery_auth", scope: string): Promise<AccountRow> {
+/**
+ * Verify a credential against a stored hash. Unknown emails fail the same way.
+ * Attempts count per email and client IP, so failures from one address cannot lock the owner out from another,
+ * and per IP across emails. A success clears the email and IP count.
+ */
+async function verify(req: Request, env: Env, field: "auth_key" | "recovery_auth", scope: string): Promise<AccountRow> {
+  const b = await readJson(req);
   const e = email(b);
-  const limitKey = `${scope}:${e}`;
-  await checkRateLimit(env, limitKey);
+  const ip = clientIp(req);
+  if (ip) await hit(env, `auth:${ip}`, MAX_ATTEMPTS_PER_IP);
+  const limitKey = `${scope}:${e}:${ip ?? ""}`;
+  await hit(env, limitKey, MAX_FAILURES);
   const given = await sha256Hex(b64Field(b, field, 32));
   const row = await env.DB.prepare("SELECT * FROM accounts WHERE email = ?").bind(e).first<AccountRow>();
   const stored = row ? (field === "auth_key" ? row.auth_hash : row.recovery_auth_hash) : "0".repeat(64);
-  if (!row || !timingSafeEqualStr(given, stored)) {
-    await recordFailure(env, limitKey);
-    throw new HttpError(401, "bad_credentials");
-  }
+  if (!row || !timingSafeEqualStr(given, stored)) throw new HttpError(401, "bad_credentials");
   await env.DB.prepare("DELETE FROM login_attempts WHERE key = ?").bind(limitKey).run();
   return row;
 }
@@ -152,12 +149,12 @@ const bundle = (r: AccountRow) => ({
 });
 
 export async function login(req: Request, env: Env) {
-  const row = await verify(env, await readJson(req), "auth_key", "login");
+  const row = await verify(req, env, "auth_key", "login");
   return json({ token: await issueToken(env, row.id, "session"), account_id: row.id, bundle: bundle(row) });
 }
 
 export async function recover(req: Request, env: Env) {
-  const row = await verify(env, await readJson(req), "recovery_auth", "recover");
+  const row = await verify(req, env, "recovery_auth", "recover");
   return json({
     recovery_token: await issueToken(env, row.id, "recovery"),
     account_id: row.id,
@@ -185,6 +182,7 @@ export async function logout(caller: Caller, env: Env) {
 
 /** Set a new password. A normal session must also prove the current password; a recovery token need not. */
 export async function changePassword(req: Request, env: Env, caller: Caller) {
+  await hit(env, `password:${caller.accountId}`, MAX_FAILURES);
   const b = await readJson(req);
   if (caller.kind === "session") {
     const row = await env.DB.prepare("SELECT auth_hash FROM accounts WHERE id = ?").bind(caller.accountId).first<{ auth_hash: string }>();
@@ -212,3 +210,11 @@ export function requireSession(caller: Caller) {
   if (caller.kind !== "session") throw new HttpError(403, "recovery_token_not_allowed");
 }
 
+/** Drop expired tokens and finished rate-limit windows. The cron trigger in wrangler.jsonc runs this. */
+export async function cleanup(env: Env) {
+  const t = now();
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM sessions WHERE expires_at < ?").bind(t),
+    env.DB.prepare("DELETE FROM login_attempts WHERE window_start <= ?").bind(t - WINDOW),
+  ]);
+}
