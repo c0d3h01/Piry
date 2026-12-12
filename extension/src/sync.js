@@ -1,5 +1,5 @@
-// Sync loop shared by the extension and the end-to-end test. `client` is a WasmClient;
-// `http(method, path, body)` resolves to {status, text}. Mirrors Client::sync in the core.
+// Talks to the sync server for the background worker and the end-to-end test. The core's
+// flows decide every request and read every answer (design.md §4.1); this file only sends them.
 
 export async function apiCall(server, token, method, path, body) {
   const res = await fetch(server.replace(/\/+$/, "") + path, {
@@ -10,32 +10,16 @@ export async function apiCall(server, token, method, path, body) {
   return { status: res.status, text: await res.text() };
 }
 
-/** Throws Error(code) for non-2xx so callers can show the server's error code (never values). */
-export async function apiJson(server, token, method, path, body) {
-  const r = await apiCall(server, token, method, path, body);
-  let data = null;
-  try {
-    data = JSON.parse(r.text);
-  } catch {}
-  if (r.status >= 400) throw new Error(data?.error || `server error ${r.status}`);
-  return data;
-}
-
-export async function sync(client, http) {
-  const pull = async () => {
-    const r = await http("GET", `/v1/sync?since=${client.cursor()}`);
-    if (r.status !== 200) throw new Error(`sync failed: ${r.status}`);
-    return client.applyPull(r.text);
-  };
-  const warnings = [...(await pull())];
-  for (let pass = 0; pass < 2; pass++) {
-    for (const op of JSON.parse(client.pushOps())) {
-      const r = await http(op.method, `/v1/items/${op.id}`, op.body);
-      if (r.status === 200) client.ackPush(op.id, JSON.parse(r.text).rev);
-      else if (r.status === 409) client.resolveConflict(op.id, JSON.stringify(JSON.parse(r.text).current));
-      else throw new Error(`push failed: ${r.status}`);
-    }
+/**
+ * Runs a core flow: sends each request it names and hands it the answer, until it names
+ * none. `next(status, body)` is the flow's `next`. It throws the server's error code, or
+ * "server error <status>", when the server refuses a request.
+ */
+export async function drive(server, token, next) {
+  let req = next();
+  while (req) {
+    const { method, path, body } = JSON.parse(req);
+    const r = await apiCall(server, token, method, path, body ?? undefined);
+    req = next(r.status, r.text);
   }
-  warnings.push(...(await pull()));
-  return warnings;
 }

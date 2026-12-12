@@ -3,7 +3,7 @@
 // Only the popup may call it (content scripts are rejected). Plaintext leaves here only
 // for the one item the user asked to view, copy or fill.
 import init, * as piry from "../pkg/piry_wasm.js";
-import { apiCall, apiJson, sync } from "./sync.js";
+import { apiCall, drive } from "./sync.js";
 import { fillForm } from "./fill.js";
 
 const ready = init();
@@ -123,19 +123,21 @@ const handlers = {
     const p = await prefs();
     if (p.server) throw new Error("sync is already on");
     if (!(await ensureHostPermission(server))) throw new Error("permission for this server was not granted");
-    let s;
+    let flow;
     try {
-      s = JSON.parse(c.syncSignup(JSON.stringify(p.header), email, password));
+      flow = new piry.SignUpFlow(c, JSON.stringify(p.header), email, password);
     } catch (e) {
       throw new Error(String(e?.message).includes("decryption") ? "wrong master password" : e?.message);
     }
-    const reg = JSON.parse(s.registration);
-    await apiJson(server, null, "POST", "/v1/register", s.registration);
-    const login = await apiJson(server, null, "POST", "/v1/login", JSON.stringify({ email: reg.email, auth_key: reg.auth_key }));
-    c.detachSync();
-    await local.set({ header: JSON.parse(s.header), server: server.replace(/\/+$/, ""), email: reg.email, token: login.token });
-    await save();
-    return s.recoveryKey;
+    try {
+      await drive(server, null, (status, body) => flow.next(c, status, body));
+      const up = JSON.parse(flow.result());
+      await local.set({ header: up.header, server: server.replace(/\/+$/, ""), email: up.email, token: up.token });
+      await save();
+      return up.recoveryKey;
+    } finally {
+      flow.free();
+    }
   },
 
   /** Turn on sync by signing in to an existing account (also the first-run path). Returns items copied. */
@@ -146,20 +148,21 @@ const handlers = {
     const old = await getClient();
     if (p.header && !old) throw new Error("locked");
     if (!(await ensureHostPermission(server))) throw new Error("permission for this server was not granted");
-    const e = email.trim().toLowerCase();
-    const prelogin = await apiJson(server, null, "POST", "/v1/prelogin", JSON.stringify({ email: e }));
-    const keys = piry.deriveLogin(password, JSON.stringify(prelogin));
-    const login = await apiJson(server, null, "POST", "/v1/login", JSON.stringify({ email: e, auth_key: keys.authKey() }));
-    const c = keys.open(JSON.stringify(login.bundle), null);
-    keys.free();
-    const copied = old ? c.mergeLocal(old) : 0;
-    const header = JSON.parse(piry.headerFromLogin(JSON.stringify(prelogin), JSON.stringify(login.bundle)));
-    await local.set({ header, server: server.replace(/\/+$/, ""), email: e, token: login.token });
-    if (old && old !== c) old.free();
-    client = null;
-    await remember(c);
-    await save();
-    return copied;
+    const flow = new piry.SignInFlow(email, password);
+    try {
+      await drive(server, null, (status, body) => flow.next(status, body));
+      const account = JSON.parse(flow.result());
+      const c = flow.takeClient();
+      const copied = old ? c.mergeLocal(old) : 0;
+      await local.set({ header: account.header, server: server.replace(/\/+$/, ""), email: account.email, token: account.token });
+      old?.free();
+      client = null;
+      await remember(c);
+      await save();
+      return copied;
+    } finally {
+      flow.free();
+    }
   },
 
   /** Stop syncing; the vault stays in this browser. */
@@ -182,9 +185,10 @@ const handlers = {
     const c = await requireClient();
     const p = await prefs();
     if (!p.server) return [];
-    const warnings = await sync(c, (m, path, body) => apiCall(p.server, p.token, m, path, body));
+    const flow = new piry.SyncFlow();
+    await drive(p.server, p.token, (status, body) => flow.next(c, status, body));
     await save();
-    return warnings;
+    return flow.warnings();
   },
 
   async list() {
