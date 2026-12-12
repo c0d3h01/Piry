@@ -10,6 +10,7 @@ import uniffi.piry_ffi.PiryClient
 import uniffi.piry_ffi.createLocalVault
 import uniffi.piry_ffi.deriveLogin
 import uniffi.piry_ffi.headerFromLogin
+import uniffi.piry_ffi.itemSchema
 import uniffi.piry_ffi.openWithAccountKey
 import uniffi.piry_ffi.unlockLocal
 import uniffi.piry_ffi.unlockLocalWithRecovery
@@ -40,6 +41,7 @@ object Vault {
 
     @Volatile
     private var lastActive = 0L
+    private val autoLockMs = itemSchema().defaults.autoLockSecs.toLong() * 1000
 
     fun init(ctx: Context) {
         prefs = ctx.getSharedPreferences("piry", Context.MODE_PRIVATE)
@@ -223,7 +225,7 @@ object Vault {
 
     /** Lock if idle too long. Call on resume, and before any use the user did not start in Piry, such as autofill. */
     fun checkAutoLock() {
-        if (client != null && AutoLock.expired(lastActive, SystemClock.elapsedRealtime())) lock()
+        if (client != null && AutoLock.expired(lastActive, SystemClock.elapsedRealtime(), autoLockMs)) lock()
     }
 
     fun lock() {
