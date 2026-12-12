@@ -133,3 +133,12 @@ Each client kept its own field list per item type, its own list of fields to mas
 - Visible changes: the API key's `key` is masked, and desktop and Android edit it in a password field. Labels are the core's, so the login's `uris` reads "websites" in detail views, the extension's copy notices read "exp month" rather than "exp_month", and Android's "Websites (one per line)" is now "websites (one per line)".
 - There is no separate multi-line flag. A `list` field is the only kind that takes several lines.
 - Reverse: change a label or a flag in `schema.rs`. To let one client differ, add an override in that client instead of copying the table back.
+
+## D36. The core drives sync and turning on sync as flows that do no I/O
+Each platform had its own sync loop (desktop through `Client::sync`, the extension in `sync.js`, Android in `Vault.sync`) and its own register, prelogin and login sequence. They differed in small ways: which statuses counted as success, where the email was normalized, and how errors read.
+- `core/src/flow.rs` (design.md §4.1) now names every request and reads every answer. The requests on the wire are unchanged. `core/tests/wire.rs` pinned them before the move and passes unchanged after it.
+- A flow is a state machine fed one answer at a time, not a function that takes an HTTP callback. The core is synchronous and the extension's `fetch` is not, so the core cannot call `fetch` and wait for it. Fed one answer at a time, a flow lets each platform wait its own way: blocking calls on desktop and on Android's worker thread, `await` in the extension.
+- A flow takes the client as an argument at each step instead of holding it. The client keeps one owner on every platform, so the wasm and UniFFI client objects did not have to change.
+- Errors read the same everywhere: the server's `error` code, or `server error <status>`. Desktop sync used to say "server answered <status>", and the extension "sync failed: <status>" or "push failed: <status>". Android still shows the code, or "Server error <status>".
+- Desktop still syncs on a copy of the client (D33). A flow would let it apply each answer under the state lock instead. That changes how edits made during a sync interleave, so it is left for its own change.
+- Reverse: restore `Client::sync` and the removed wasm and UniFFI sync bindings from before this change, and call them from each platform again.
