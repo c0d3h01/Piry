@@ -40,6 +40,8 @@ Per component:
 
 CI (`.github/workflows/ci.yml`) runs all of the above and builds the macOS and Windows desktop bundles.
 
+Installable builds come from `.github/workflows/release.yml`: run it from the Actions tab, or push a tag like `v0.1.0` to also get a draft GitHub release. It produces Android APKs and an AAB, a universal macOS `.dmg`, Windows `.msi` and `.exe` installers, Linux `.deb` and `.AppImage`, and a Chromium extension zip. Desktop builds are unsigned until code-signing certificates are added (docs/blockers.md B4).
+
 ## Deploy the backend
 
 See [docs/blockers.md](docs/blockers.md) (B2) for the exact steps: create the D1 database and R2 bucket, put the database id in `backend/wrangler.jsonc`, set the `PRELOGIN_SECRET` secret, apply migrations and `wrangler deploy`. Then point each client at the Worker URL.
