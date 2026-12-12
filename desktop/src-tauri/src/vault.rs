@@ -1,6 +1,7 @@
-//! Desktop vault state: the same flow as Android (docs/design.md §6), with files in the
-//! app data dir and the session token in the OS keychain (macOS Keychain / Windows
-//! Credential Manager). Only ciphertext and public values are written to disk.
+//! Desktop vault state. The vault is local first (docs/decisions.md D26): it is created
+//! and unlocked on this machine with no account. Sync is optional; when it is on, the
+//! session token lives in the OS keychain (macOS Keychain / Windows Credential Manager).
+//! Only ciphertext and public values are written to disk.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,6 +9,7 @@ use std::time::Duration;
 
 use piry_core::account::AccountBundle;
 use piry_core::client::{self, Client, Prelogin};
+use piry_core::local::{self, LocalHeader};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -20,10 +22,14 @@ fn core_err(e: piry_core::Error) -> String {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Prefs {
+    /// The local vault. `None` until the first run creates one.
+    #[serde(default)]
+    header: Option<LocalHeader>,
+    /// Sync server; empty while sync is off.
+    #[serde(default)]
     server: String,
+    #[serde(default)]
     email: String,
-    prelogin: Option<Value>,
-    bundle: Option<Value>,
 }
 
 pub struct Vault {
@@ -108,8 +114,19 @@ impl Vault {
         }
     }
 
+    fn sync_on(&self) -> bool {
+        !self.prefs.server.is_empty()
+    }
+
     pub fn status(&self) -> Value {
-        json!({ "setUp": self.prefs.bundle.is_some(), "unlocked": self.client.is_some(), "email": self.prefs.email, "server": self.prefs.server })
+        json!({
+            "setUp": self.prefs.header.is_some(),
+            "unlocked": self.client.is_some(),
+            "syncOn": self.sync_on(),
+            "canRecover": self.prefs.header.as_ref().is_some_and(|h| h.wrapped_by_recovery.is_some()),
+            "email": self.prefs.email,
+            "server": self.prefs.server,
+        })
     }
 
     fn write_atomic(&self, name: &str, data: &str) -> Res<()> {
@@ -135,58 +152,119 @@ impl Vault {
         fs::read_to_string(self.dir.join("vault.json")).ok()
     }
 
+    fn header(&self) -> Res<&LocalHeader> {
+        self.prefs
+            .header
+            .as_ref()
+            .ok_or_else(|| "no vault yet".to_string())
+    }
+
     fn token(&mut self) -> Option<String> {
-        if self.token.is_none() {
+        if self.token.is_none() && self.sync_on() {
             self.token = keychain(&self.prefs.email).and_then(|e| e.get_password().ok());
         }
         self.token.clone()
     }
 
-    fn after_login(
-        &mut self,
-        server: &str,
-        email: &str,
-        prelogin: Value,
-        login: Value,
-        c: Client,
-    ) -> Res<()> {
-        self.prefs = Prefs {
-            server: server.trim_end_matches('/').into(),
-            email: email.into(),
-            prelogin: Some(prelogin),
-            bundle: Some(login["bundle"].clone()),
-        };
+    fn store_token(&mut self, email: &str, login: &Value) -> Res<()> {
         let token = login["token"]
             .as_str()
             .ok_or("bad server response")?
             .to_string();
-        // shortcut: if the OS keychain is unavailable the token lives in memory only, so sync needs a fresh login after restart.
+        // shortcut: if the OS keychain is unavailable the token lives in memory only, so sync needs a fresh sign-in after restart.
         if let Some(e) = keychain(email) {
             let _ = e.set_password(&token);
         }
         self.token = Some(token);
+        Ok(())
+    }
+
+    /// First run: create the local vault. Returns the recovery key to show once.
+    pub fn create(&mut self, password: &str) -> Res<String> {
+        if self.prefs.header.is_some() {
+            return Err("a vault already exists".into());
+        }
+        let (c, header, recovery) = local::create(password).map_err(core_err)?;
+        self.prefs = Prefs {
+            header: Some(header),
+            ..Prefs::default()
+        };
+        self.client = Some(c);
+        self.save()?;
+        Ok(recovery)
+    }
+
+    /// Offline unlock with the stored header.
+    pub fn unlock(&mut self, password: &str) -> Res<()> {
+        let c = local::unlock(self.header()?, password, self.cache().as_deref())
+            .map_err(|_| "wrong password")?;
+        self.client = Some(c);
+        Ok(())
+    }
+
+    /// Forgotten password: unlock with the recovery key and set a new master password.
+    /// Only while sync is off; a synced account changes its password through the server.
+    pub fn recover(&mut self, recovery_key: &str, new_password: &str) -> Res<()> {
+        if self.sync_on() {
+            return Err("turn off sync before resetting the password here".into());
+        }
+        let header = self.header()?.clone();
+        let c = local::unlock_with_recovery(&header, recovery_key, self.cache().as_deref())
+            .map_err(|_| "wrong recovery key")?;
+        self.prefs.header =
+            Some(local::change_password(&c, &header, new_password).map_err(core_err)?);
         self.client = Some(c);
         self.save()
     }
 
-    /// Returns the recovery key to show once.
-    pub fn register(&mut self, server: &str, email: &str, password: &str) -> Res<String> {
-        let (c, reg, recovery) = Client::register(email, password).map_err(core_err)?;
-        let body = serde_json::to_string(&reg).expect("registration serializes");
+    /// Turn on sync by creating a sync account that holds this vault.
+    /// Returns the new recovery key to show once (the old one stops working).
+    pub fn enable_sync_new(&mut self, server: &str, email: &str, password: &str) -> Res<String> {
+        if self.sync_on() {
+            return Err("sync is already on".into());
+        }
+        let header = self.header()?.clone();
+        let c = self.client.as_ref().ok_or("locked")?;
+        let s = local::sync_signup(c, &header, email, password).map_err(|e| match e {
+            piry_core::Error::Decrypt => "wrong master password".to_string(),
+            other => other.to_string(),
+        })?;
+        let body = serde_json::to_string(&s.registration).expect("registration serializes");
         ok_json(http(server, None, "POST", "/v1/register", Some(&body))?)?;
         let login = ok_json(http(
             server,
             None,
             "POST",
             "/v1/login",
-            Some(&json!({"email": reg.email, "auth_key": reg.auth_key}).to_string()),
+            Some(
+                &json!({"email": s.registration.email, "auth_key": s.registration.auth_key})
+                    .to_string(),
+            ),
         )?)?;
-        let prelogin = json!({"kdf": reg.kdf, "salt": reg.salt});
-        self.after_login(server, &reg.email, prelogin, login, c)?;
-        Ok(recovery)
+        self.store_token(&s.registration.email, &login)?;
+        self.client()?.detach_sync();
+        self.prefs.header = Some(s.header);
+        self.prefs.server = server.trim_end_matches('/').into();
+        self.prefs.email = s.registration.email;
+        self.save()?;
+        Ok(s.recovery_key)
     }
 
-    pub fn login(&mut self, server: &str, email: &str, password: &str) -> Res<()> {
+    /// Turn on sync by signing in to an existing account. On first run this is the
+    /// whole setup; otherwise the unlocked local vault is merged into the account.
+    /// Returns how many local items were copied in.
+    pub fn enable_sync_existing(
+        &mut self,
+        server: &str,
+        email: &str,
+        password: &str,
+    ) -> Res<usize> {
+        if self.sync_on() {
+            return Err("sync is already on".into());
+        }
+        if self.prefs.header.is_some() && self.client.is_none() {
+            return Err("locked".into());
+        }
         let email = piry_core::account::normalize_email(email);
         let prelogin = ok_json(http(
             server,
@@ -195,8 +273,7 @@ impl Vault {
             "/v1/prelogin",
             Some(&json!({"email": email}).to_string()),
         )?)?;
-        let p: Prelogin =
-            serde_json::from_value(prelogin.clone()).map_err(|_| "bad server response")?;
+        let p: Prelogin = serde_json::from_value(prelogin).map_err(|_| "bad server response")?;
         let keys = client::derive_login(password, &p).map_err(core_err)?;
         let login = ok_json(http(
             server,
@@ -207,36 +284,43 @@ impl Vault {
         )?)?;
         let bundle: AccountBundle =
             serde_json::from_value(login["bundle"].clone()).map_err(|_| "bad server response")?;
-        let c = Client::open(&keys.kek, &bundle, None).map_err(core_err)?;
-        self.after_login(server, &email, prelogin, login, c)
+        let mut c = Client::open(&keys.kek, &bundle, None).map_err(core_err)?;
+        let copied = match &self.client {
+            Some(old) => c.merge_local(old).map_err(core_err)?,
+            None => 0,
+        };
+        self.store_token(&email, &login)?;
+        self.prefs = Prefs {
+            header: Some(LocalHeader::from_login(&p, bundle)),
+            server: server.trim_end_matches('/').into(),
+            email,
+        };
+        self.client = Some(c);
+        self.save()?;
+        Ok(copied)
     }
 
-    /// Offline unlock with stored KDF params and bundle.
-    pub fn unlock(&mut self, password: &str) -> Res<()> {
-        let p: Prelogin = serde_json::from_value(self.prefs.prelogin.clone().ok_or("not set up")?)
-            .map_err(|_| "corrupt prefs")?;
-        let bundle: AccountBundle =
-            serde_json::from_value(self.prefs.bundle.clone().ok_or("not set up")?)
-                .map_err(|_| "corrupt prefs")?;
-        let keys = client::derive_login(password, &p).map_err(core_err)?;
-        self.client = Some(
-            Client::open(&keys.kek, &bundle, self.cache().as_deref())
-                .map_err(|_| "wrong password")?,
-        );
-        Ok(())
-    }
-
-    pub fn lock(&mut self) {
-        self.client = None;
-    }
-
-    pub fn logout(&mut self) {
+    /// Stop syncing. The vault and its items stay on this machine.
+    pub fn disable_sync(&mut self) -> Res<()> {
         if let Some(t) = self.token() {
             let _ = http(&self.prefs.server, Some(&t), "POST", "/v1/logout", None);
         }
         if let Some(e) = keychain(&self.prefs.email) {
             let _ = e.delete_credential();
         }
+        self.token = None;
+        self.prefs.server.clear();
+        self.prefs.email.clear();
+        self.save()
+    }
+
+    pub fn lock(&mut self) {
+        self.client = None;
+    }
+
+    /// Delete the vault from this machine (and sign out of sync if it was on).
+    pub fn erase(&mut self) {
+        let _ = self.disable_sync();
         let _ = fs::remove_file(self.dir.join("vault.json"));
         let _ = fs::remove_file(self.dir.join("prefs.json"));
         *self = Vault::load(&self.dir.clone());
@@ -247,7 +331,10 @@ impl Vault {
     }
 
     pub fn sync(&mut self) -> Res<Vec<String>> {
-        let token = self.token().ok_or("signed out: log in again to sync")?;
+        if !self.sync_on() {
+            return Err("sync is off".into());
+        }
+        let token = self.token().ok_or("signed out: turn sync on again")?;
         let server = self.prefs.server.clone();
         let c = self.client()?;
         let mut call = |m: &str, p: &str, b: Option<&str>| http(&server, Some(&token), m, p, b);
@@ -262,7 +349,7 @@ impl Vault {
 
 impl Vault {
     pub fn upload_backup(&mut self, password: &str) -> Res<String> {
-        let token = self.token().ok_or("signed out: log in again")?;
+        let token = self.token().ok_or("turn on sync to upload backups")?;
         let data = self.client()?.create_backup(password).map_err(core_err)?;
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -296,14 +383,39 @@ mod tests {
     }
 
     #[test]
-    fn prefs_persist_and_contain_no_plaintext() {
+    fn local_vault_works_without_a_server() {
         let dir = tempfile::tempdir().unwrap();
         let mut v = Vault::load(dir.path());
-        v.prefs.email = "a@b.c".into();
-        v.prefs.bundle = Some(json!({"wrapped_by_password": "x"}));
+        let pw = "a long enough password";
+        let rk = v.create(pw).unwrap();
+        assert!(v.create(pw).is_err());
+        let item: piry_core::item::Item =
+            serde_json::from_value(json!({"type": "note", "name": "Router", "notes": "hunter2"}))
+                .unwrap();
+        let id = v.client().unwrap().upsert(None, None, &item).unwrap();
         v.save().unwrap();
-        let v2 = Vault::load(dir.path());
+        assert_eq!(v.status()["syncOn"], false);
+        assert_eq!(v.sync().unwrap_err(), "sync is off");
+
+        let mut v2 = Vault::load(dir.path());
         assert_eq!(v2.status()["setUp"], true);
         assert_eq!(v2.status()["unlocked"], false);
+        assert_eq!(v2.unlock("wrong password!!").unwrap_err(), "wrong password");
+        v2.unlock(pw).unwrap();
+        assert_eq!(v2.client().unwrap().get(&id).unwrap().name, "Router");
+
+        v2.lock();
+        v2.recover(&rk, "a brand new password").unwrap();
+        let mut v3 = Vault::load(dir.path());
+        assert!(v3.unlock(pw).is_err());
+        v3.unlock("a brand new password").unwrap();
+        assert_eq!(v3.client().unwrap().get(&id).unwrap().name, "Router");
+
+        for f in ["prefs.json", "vault.json"] {
+            let raw = fs::read_to_string(dir.path().join(f)).unwrap();
+            assert!(!raw.contains("Router") && !raw.contains("hunter2"));
+        }
+        v3.erase();
+        assert_eq!(Vault::load(dir.path()).status()["setUp"], false);
     }
 }
