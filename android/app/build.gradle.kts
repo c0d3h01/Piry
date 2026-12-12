@@ -24,11 +24,24 @@ android {
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
 
+    // Release signing comes from the environment (CI secrets); without it the release APK is unsigned.
+    val keystore = System.getenv("PIRY_KEYSTORE")
+    signingConfigs {
+        if (keystore != null) {
+            create("release") {
+                storeFile = file(keystore)
+                storePassword = System.getenv("PIRY_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("PIRY_KEY_ALIAS")
+                keyPassword = System.getenv("PIRY_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Signing config is supplied at release time; see docs/blockers.md.
+            if (keystore != null) signingConfig = signingConfigs.getByName("release")
         }
     }
     compileOptions {
