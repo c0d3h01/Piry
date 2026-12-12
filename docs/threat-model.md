@@ -50,7 +50,7 @@
 
 ## Non-goals (v1)
 - Hiding metadata (who shares with whom, item counts, timing).
-- Forward secrecy for shares after a member leaves without key rotation. Removing a member triggers rotation of that share key by the remaining owner client (see design.md).
+- Forward secrecy for shares after a member leaves without key rotation. Removing a member, or a member leaving, triggers rotation of that share key by the owner client (see design.md).
 - Server-side account recovery. Losing both the master password and the recovery key loses the vault, by design.
 
 ## Rules that follow from this model

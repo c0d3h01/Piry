@@ -79,7 +79,9 @@ Turning on sync is opt-in (decisions.md D26):
 - `shares(id PK, owner_id, created_at)`
 - `share_members(share_id, account_id, sealed_key, role, joined_rev)`
 - `counters(name PK, value)` (one global revision counter)
-- `login_attempts(email, window_start, count)`
+- `login_attempts(key, window_start, count)`: rate-limit counters, one fixed 15-minute window per key (§3.1)
+
+An hourly cron trigger deletes expired sessions and finished rate-limit windows.
 
 R2: `backups/<account_id>/<backup_id>` objects, already encrypted by the client.
 
@@ -96,13 +98,32 @@ R2: `backups/<account_id>/<backup_id>` objects, already encrypted by the client.
 | `GET /v1/sync?since=N` | Changed items, all shares and memberships, new cursor |
 | `PUT /v1/items/:id` | `{base_rev, share_id?, wrapped_key, ciphertext}` → `{rev}`, `409` on conflict |
 | `DELETE /v1/items/:id` | `{base_rev}` → tombstone |
-| `GET /v1/users/key?email=` | `{account_id, public_key}` for sharing |
+| `POST /v1/users/key` | `{email}` → `{account_id, public_key}` for sharing. The email goes in the body so it stays out of URLs and logs |
 | `POST /v1/shares` | Create share with members' sealed keys |
 | `PUT /v1/shares/:id/members/:account_id` | Add member / replace sealed key (rotation) |
-| `DELETE /v1/shares/:id/members/:account_id` | Remove member |
-| `PUT /v1/backups/:id`, `GET /v1/backups/:id`, `GET /v1/backups` | Encrypted backups in R2 |
+| `DELETE /v1/shares/:id/members/:account_id` | The owner removes a member. A member removes their own account id to leave. The owner cannot leave (`400 cannot_remove_owner`) |
+| `PUT /v1/backups/:id`, `GET /v1/backups/:id`, `DELETE /v1/backups/:id`, `GET /v1/backups` | Encrypted backups in R2. The list returns every backup, across R2 pages |
 
-Errors: `{"error": "<code>"}` with no echo of input values. Request bodies are capped (1 MiB for items, 64 MiB for backups).
+Errors: `{"error": "<code>"}` with no echo of input values. A malformed percent escape in the path is `400 bad_path`.
+
+Every response carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+
+Request bodies are capped while they are read, so a body without `Content-Length`, or with a false one, is cut off at the cap with `413 too_large`. The caps are 1 MiB for JSON and items, and 64 MiB for backups. A backup upload streams to R2 without buffering. It needs `Content-Length` (`411 length_required` without it), and a body that does not match that length is `400`. The backup id is checked before the body is read.
+
+The Worker answers only on its custom domain: `workers_dev` and `preview_urls` are off.
+
+### 3.1 Rate limits
+
+Each limit is one atomic upsert on `login_attempts` that returns the new count, so parallel requests cannot pass the cap. All windows are 15 minutes. `CF-Connecting-IP` is the client IP. Without it (local dev and tests), the per-IP limits do not apply.
+
+| Key | Cap | Counts |
+|---|---|---|
+| `login:<email>:<ip>`, `recover:<email>:<ip>` | 10 | Attempts since the last success. A success clears the key |
+| `auth:<ip>` | 100 | Login and recover attempts across all emails |
+| `register:<ip>` | 10 | Registrations |
+| `password:<account_id>` | 10 | `POST /v1/password` attempts, with a session or a recovery token |
+
+Failures are keyed by email and IP together, so failures from one address cannot lock the owner out from another (D27).
 
 ## 4. Sync
 
