@@ -3,6 +3,7 @@ package app.piry
 import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.SystemClock
 import android.util.Base64
 import org.json.JSONObject
 import uniffi.piry_ffi.PiryClient
@@ -36,8 +37,9 @@ object Vault {
     @Volatile
     var client: PiryClient? = null
         private set
+
+    @Volatile
     private var lastActive = 0L
-    const val AUTO_LOCK_MS = 5 * 60 * 1000L
 
     fun init(ctx: Context) {
         prefs = ctx.getSharedPreferences("piry", Context.MODE_PRIVATE)
@@ -216,12 +218,12 @@ object Vault {
     }
 
     fun touch() {
-        lastActive = System.currentTimeMillis()
+        lastActive = SystemClock.elapsedRealtime()
     }
 
-    /** Lock if idle too long. Call on resume. */
+    /** Lock if idle too long. Call on resume, and before any use the user did not start in Piry, such as autofill. */
     fun checkAutoLock() {
-        if (client != null && System.currentTimeMillis() - lastActive > AUTO_LOCK_MS) lock()
+        if (client != null && AutoLock.expired(lastActive, SystemClock.elapsedRealtime())) lock()
     }
 
     fun lock() {

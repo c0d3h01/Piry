@@ -16,6 +16,9 @@ This is a self-review by the team that built the code, not an independent audit.
 | Unlimited account creation. | Registrations limited to 10 per IP per 15 minutes (uses `CF-Connecting-IP`). |
 | Expired sessions were never removed. | Removed when the same account logs in again. |
 | Extension worker accepted messages from any tab with the extension's id. | Accepts only senders whose URL is under the extension's own origin. |
+| Android autofill trusted the `webDomain` reported by any app, so a malicious app could claim a bank's domain and get its login. | `webDomain` is trusted only from pinned browsers whose signing certificate matches (D28, `TrustedBrowsersTest`, `FillTargetTest`). |
+| Android autofill turned every page into `https://`, so an `https` login could be offered on an `http` page. | The page's own scheme is kept (`FillTargetTest`). |
+| The Android autofill service filled from an unlocked vault after the auto-lock deadline had passed, and the deadline used the wall clock. | The service locks an idle vault before it fills. A fill request does not count as activity, and the deadline uses `SystemClock.elapsedRealtime()` (`AutoLockTest`). |
 
 ## Reviewed and accepted
 - **RUSTSEC-2026-0620** (curve25519-dalek 4.1.3, AVX-512 backend). That backend is only compiled on nightly Rust, and the bug is in multiscalar multiplication, which X25519 sealed boxes do not use. We build on stable. Recorded in `.cargo/audit.toml`. Clears when crypto_box 0.10 is stable.
@@ -29,7 +32,7 @@ This is a self-review by the team that built the code, not an independent audit.
 2. **Key-change warnings for sharing.** The fingerprint is shown, but the clients do not yet pin it (trust on first use) or warn when it changes. Sharing has API and core support but no UI on any client, so this is not reachable yet.
 3. **Desktop has no biometric unlock**, and the session token in the OS keychain is readable by other processes of the same user on Windows.
 4. **Extension token** sits unencrypted in `chrome.storage.local` (D20).
-5. **Android**: the autofill service trusts the `webDomain` that the browser reports. That is the platform's model, but a malicious browser app could lie about it.
+5. **Android autofill** trusts the domain that a pinned browser reports, so a compromised browser could still lie about it. Unlisted browsers and in-app WebViews get no web autofill. They are matched by package name only (D28).
 6. **No account deletion** endpoint yet.
 7. **No email verification**, so anyone can register any address.
 8. **Rate limits are per email or IP in D1.** Add a Cloudflare WAF rate-limiting rule on `/v1/login`, `/v1/recover` and `/v1/register` at deploy time.
