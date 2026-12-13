@@ -4,16 +4,10 @@
 
 const invoke = window.__TAURI__.core.invoke;
 const app = document.getElementById("app");
-const FIELDS = {
-  login: ["username", "password", "uris", "totp"],
-  password: ["secret"],
-  card: ["cardholder", "number", "brand", "exp_month", "exp_year", "code"],
-  identity: ["title", "first_name", "last_name", "email", "phone", "address", "city", "postal_code", "country"],
-  api_key: ["key", "secret", "endpoint"],
-  note: [],
-};
-const SECRET = new Set(["password", "secret", "number", "code", "totp"]);
-const KIND_LABEL = { login: "Login", password: "Password", card: "Card", identity: "Identity", note: "Secure note", api_key: "API key" };
+// Item types, their fields and the shared defaults come from the core (`schema` command).
+let schema;
+const kindOf = (type) => schema.kinds.find((k) => k.kind === type);
+const fieldOf = (type, key) => kindOf(type)?.fields.find((f) => f.key === key);
 
 function h(tag, props = {}, ...children) {
   const el = document.createElement(tag);
@@ -65,9 +59,10 @@ function clearClipboard() {
 }
 
 async function copy(label, value) {
+  const secs = schema.defaults.clipboard_clear_secs;
   await navigator.clipboard.writeText(value);
   copied = true;
-  toast(`${label} copied (clears in 30 s)`);
+  toast(`${label} copied (clears in ${secs} s)`);
   clearTimeout(clipTimer);
   clipTimer = setTimeout(async () => {
     // Leave something the user copied since then alone, but clear the clipboard when
@@ -75,7 +70,7 @@ async function copy(label, value) {
     const now = await navigator.clipboard.readText().catch(() => null);
     if (now === null || now === value) await clearClipboard();
     else copied = false;
-  }, 30_000);
+  }, secs * 1000);
 }
 
 // On lock, drop everything the unlocked session held: the TOTP timer (its closure holds
@@ -90,7 +85,7 @@ function forgetSession() {
 
 // Rust owns the auto-lock deadline and locks even if this timer never fires. The timer
 // only brings up the lock screen on time; activity is reported to Rust every 10 s at most.
-let autoLockMs = 5 * 60 * 1000;
+let autoLockMs;
 let idleTimer;
 let lastTouch = 0;
 function resetIdle() {
@@ -104,8 +99,6 @@ function resetIdle() {
     invoke("touch").catch(() => {});
   }
 }
-["mousemove", "keydown", "pointerdown"].forEach((e) => window.addEventListener(e, resetIdle));
-
 async function route() {
   const s = await invoke("status");
   autoLockMs = s.autoLockSecs * 1000;
@@ -243,7 +236,7 @@ async function vaultView(status) {
   const search = h("input", { placeholder: "Search", type: "search" });
   const list = h("ul", { role: "listbox" });
   const detail = h("section", { class: "detail" });
-  const kind = h("select", {}, ...Object.entries(KIND_LABEL).map(([k, v]) => h("option", { value: k }, v)));
+  const kind = h("select", {}, ...schema.kinds.map((k) => h("option", { value: k.kind }, k.label)));
   let items = await call("list");
   const render = () => {
     const q = search.value.toLowerCase();
@@ -252,7 +245,7 @@ async function vaultView(status) {
         .filter((i) => !q || i.name.toLowerCase().includes(q) || i.subtitle.toLowerCase().includes(q))
         .map((i) =>
           h("li", { role: "option", "aria-selected": String(i.id === selected), onclick: () => { selected = i.id; render(); showItem(detail, i.id); } },
-            (i.favorite ? "★ " : "") + i.name, h("small", { text: [KIND_LABEL[i.kind], i.subtitle].filter(Boolean).join(" · ") }))),
+            (i.favorite ? "★ " : "") + i.name, h("small", { text: [kindOf(i.kind)?.label, i.subtitle].filter(Boolean).join(" · ") }))),
     );
   };
   search.addEventListener("input", render);
@@ -293,7 +286,9 @@ async function showItem(pane, id) {
   const sub = it[it.type] || {};
   const rows = [];
   for (const [k, v] of Object.entries(sub)) {
-    if (k === "totp" && v) {
+    const f = fieldOf(it.type, k);
+    const label = f?.label ?? k;
+    if (f?.input === "totp" && v) {
       const row = h("div", { class: "row" });
       const tick = async () => {
         let c = null;
@@ -307,8 +302,8 @@ async function showItem(pane, id) {
       tick();
       totpTimer = setInterval(tick, 1000);
       rows.push(row);
-    } else if (Array.isArray(v)) v.forEach((x) => rows.push(valueRow(k, x, false)));
-    else rows.push(valueRow(k, String(v), SECRET.has(k)));
+    } else if (Array.isArray(v)) v.forEach((x) => rows.push(valueRow(label, x, false)));
+    else rows.push(valueRow(label, String(v), Boolean(f?.secret)));
   }
   (it.fields || []).forEach((f) => rows.push(valueRow(f.name, f.value, f.hidden)));
   if (it.notes) rows.push(valueRow("notes", it.notes, it.type === "note"));
@@ -327,14 +322,18 @@ function editItem(pane, id, type, refresh, original = { type, name: "" }) {
   const name = h("input", { value: original.name || "" });
   const notes = h("textarea", { rows: "4" });
   notes.value = original.notes || "";
-  const inputs = {};
-  const rows = FIELDS[type].map((f) => {
-    const val = f === "uris" ? (sub.uris || []).join("\n") : sub[f] || "";
-    const input = f === "uris" ? h("textarea", { rows: "2" }) : h("input", { type: SECRET.has(f) ? "password" : "text" });
-    input.value = val;
-    inputs[f] = input;
-    const gen = f === "password" || f === "secret" ? h("button", { class: "ghost", onclick: async () => { input.value = await invoke("generate", { length: 20, symbols: true }); input.type = "text"; } }, "Generate") : null;
-    return h("div", { class: "row" }, h("label", { text: f === "uris" ? "websites" : f.replace(/_/g, " ") }), input, gen);
+  const { fields } = kindOf(type);
+  const { password_length: length, password_symbols: symbols } = schema.defaults;
+  const inputs = fields.map((f) => {
+    const list = f.input === "list";
+    const input = list ? h("textarea", { rows: "2" }) : h("input", { type: f.secret ? "password" : "text" });
+    input.value = list ? (sub[f.key] || []).join("\n") : sub[f.key] || "";
+    return input;
+  });
+  const rows = fields.map((f, i) => {
+    const input = inputs[i];
+    const gen = f.input === "generated" ? h("button", { class: "ghost", onclick: async () => { input.value = await invoke("generate", { length, symbols }); input.type = "text"; } }, "Generate") : null;
+    return h("div", { class: "row" }, h("label", { text: f.label }), input, gen);
   });
   const save = async () => {
     // Start from the original so fields this form does not show survive.
@@ -342,9 +341,9 @@ function editItem(pane, id, type, refresh, original = { type, name: "" }) {
     item.type = type;
     item.name = name.value || "Untitled";
     item.notes = notes.value;
-    if (FIELDS[type].length) {
+    if (fields.length) {
       const s = { ...(item[type] || {}) };
-      for (const [f, input] of Object.entries(inputs)) s[f] = f === "uris" ? input.value.split("\n").map((x) => x.trim()).filter(Boolean) : input.value;
+      fields.forEach((f, i) => (s[f.key] = f.input === "list" ? inputs[i].value.split("\n").map((x) => x.trim()).filter(Boolean) : inputs[i].value));
       item[type] = s;
     }
     const newId = await call("save", { id, item });
@@ -353,7 +352,7 @@ function editItem(pane, id, type, refresh, original = { type, name: "" }) {
     showItem(pane, newId);
   };
   pane.replaceChildren(
-    h("h2", { text: id ? "Edit" : `New ${KIND_LABEL[type]}` }),
+    h("h2", { text: id ? "Edit" : `New ${kindOf(type).label}` }),
     h("div", { class: "row" }, h("label", { text: "name" }), name),
     ...rows,
     h("div", { class: "row" }, h("label", { text: "notes" }), notes),
@@ -400,4 +399,9 @@ function transferView(pane, refresh, syncOn) {
   );
 }
 
-route();
+async function start() {
+  schema = await invoke("schema");
+  await route();
+  ["mousemove", "keydown", "pointerdown"].forEach((e) => window.addEventListener(e, resetIdle));
+}
+start();

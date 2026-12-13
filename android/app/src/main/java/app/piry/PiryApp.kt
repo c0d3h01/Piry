@@ -7,9 +7,12 @@ import android.os.SystemClock
 import android.util.Base64
 import org.json.JSONObject
 import uniffi.piry_ffi.PiryClient
+import uniffi.piry_ffi.SignInFlow
+import uniffi.piry_ffi.SignUpFlow
+import uniffi.piry_ffi.SyncFlow
 import uniffi.piry_ffi.createLocalVault
-import uniffi.piry_ffi.deriveLogin
 import uniffi.piry_ffi.headerFromLogin
+import uniffi.piry_ffi.itemSchema
 import uniffi.piry_ffi.openWithAccountKey
 import uniffi.piry_ffi.unlockLocal
 import uniffi.piry_ffi.unlockLocalWithRecovery
@@ -40,6 +43,7 @@ object Vault {
 
     @Volatile
     private var lastActive = 0L
+    private val autoLockMs = itemSchema().defaults.autoLockSecs.toLong() * 1000
 
     fun init(ctx: Context) {
         prefs = ctx.getSharedPreferences("piry", Context.MODE_PRIVATE)
@@ -127,20 +131,18 @@ object Vault {
     /** Turn on sync with a new account holding this vault. Blocking. Returns the new recovery key. */
     fun enableSyncNew(server: String, email: String, password: String): String {
         val c = client ?: error("locked")
-        val s = c.syncSignup(header!!, email, password)
-        val api = Api(server)
-        api.register(s.registrationJson)
-        val reg = JSONObject(s.registrationJson)
-        val login = api.login(reg.getString("email"), reg.getString("auth_key"))
-        c.detachSync()
-        prefs.edit()
-            .putString("header", s.headerJson)
-            .putString("server", server.trimEnd('/'))
-            .putString("email", reg.getString("email"))
-            .apply()
-        token = login.getString("token")
-        save()
-        return s.recoveryKey
+        SignUpFlow(c, header!!, email, password).use { flow ->
+            Api(server).drive { status, body -> flow.next(c, status, body) }
+            val (account, recoveryKey) = flow.result()!!
+            prefs.edit()
+                .putString("header", account.headerJson)
+                .putString("server", server.trimEnd('/'))
+                .putString("email", account.email)
+                .apply()
+            token = account.token
+            save()
+            return recoveryKey
+        }
     }
 
     /**
@@ -151,26 +153,23 @@ object Vault {
     fun enableSyncExisting(server: String, email: String, password: String): Int {
         val local = client
         check(local != null || !isSetUp) { "locked" }
-        val api = Api(server)
-        val e = email.trim().lowercase()
-        val prelogin = api.prelogin(e)
-        val keys = deriveLogin(password, prelogin)
-        val login = api.login(e, keys.authKey())
-        val bundle = login.getJSONObject("bundle").toString()
-        val c = keys.open(bundle, null)
-        val sameKey = local != null && c.sameAccount(local)
-        val copied = local?.let { c.mergeLocal(it).toInt() } ?: 0
-        // A different account key means the biometric copy no longer opens this vault.
-        if (!sameKey) disableBiometric()
-        prefs.edit()
-            .putString("header", headerFromLogin(prelogin, bundle))
-            .putString("server", server.trimEnd('/'))
-            .putString("email", e)
-            .apply()
-        token = login.getString("token")
-        setClient(c)
-        save()
-        return copied
+        SignInFlow(email, password).use { flow ->
+            Api(server).drive { status, body -> flow.next(status, body) }
+            val (account, c) = flow.result()!!
+            val sameKey = local != null && c.sameAccount(local)
+            val copied = local?.let { c.mergeLocal(it).toInt() } ?: 0
+            // A different account key means the biometric copy no longer opens this vault.
+            if (!sameKey) disableBiometric()
+            prefs.edit()
+                .putString("header", account.headerJson)
+                .putString("server", server.trimEnd('/'))
+                .putString("email", account.email)
+                .apply()
+            token = account.token
+            setClient(c)
+            save()
+            return copied
+        }
     }
 
     /** Stop syncing. The vault stays on this device. */
@@ -223,7 +222,7 @@ object Vault {
 
     /** Lock if idle too long. Call on resume, and before any use the user did not start in Piry, such as autofill. */
     fun checkAutoLock() {
-        if (client != null && AutoLock.expired(lastActive, SystemClock.elapsedRealtime())) lock()
+        if (client != null && AutoLock.expired(lastActive, SystemClock.elapsedRealtime(), autoLockMs)) lock()
     }
 
     fun lock() {
@@ -240,25 +239,14 @@ object Vault {
         prefs.edit().clear().apply()
     }
 
-    /** Blocking. Pull, push pending edits, resolve conflicts, pull again. Returns rollback warnings. */
+    /** Blocking. One sync round (docs/design.md §4.1). Returns rollback warnings. */
     fun sync(): List<String> {
         val c = client ?: return emptyList()
         if (!syncOn) return emptyList()
-        val api = api()
-        val warnings = c.applyPull(api.sync(c.cursor())).rollbackSuspected.toMutableList()
-        repeat(2) { // second pass pushes conflict copies created by the first
-            for (op in c.pushOps()) {
-                try {
-                    val res = JSONObject(api.call(op.method, "/v1/items/${op.id}", op.bodyJson))
-                    c.ackPush(op.id, res.getLong("rev"))
-                } catch (e: Api.HttpException) {
-                    if (e.status != 409) throw e
-                    c.resolveConflict(op.id, JSONObject(e.body).getJSONObject("current").toString())
-                }
-            }
+        SyncFlow().use { flow ->
+            api().drive { status, body -> flow.next(c, status, body) }
+            save()
+            return flow.warnings()
         }
-        warnings += c.applyPull(api.sync(c.cursor())).rollbackSuspected
-        save()
-        return warnings
     }
 }

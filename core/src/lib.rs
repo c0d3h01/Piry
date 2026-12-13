@@ -6,9 +6,11 @@
 pub mod account;
 pub mod client;
 pub mod crypto;
+pub mod flow;
 pub mod generator;
 pub mod item;
 pub mod local;
+pub mod schema;
 pub mod sync;
 pub mod totp;
 pub mod transfer;

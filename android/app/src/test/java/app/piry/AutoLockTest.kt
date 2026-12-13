@@ -9,12 +9,12 @@ class AutoLockTest {
     private val fiveMinutes = 5 * 60 * 1000L
 
     @Test fun staysUnlockedWithinFiveMinutes() {
-        assertFalse(AutoLock.expired(unlockedAt, unlockedAt))
-        assertFalse(AutoLock.expired(unlockedAt, unlockedAt + fiveMinutes - 1))
+        assertFalse(AutoLock.expired(unlockedAt, unlockedAt, fiveMinutes))
+        assertFalse(AutoLock.expired(unlockedAt, unlockedAt + fiveMinutes - 1, fiveMinutes))
     }
 
     @Test fun locksAtTheDeadline() {
-        assertTrue(AutoLock.expired(unlockedAt, unlockedAt + fiveMinutes))
-        assertTrue(AutoLock.expired(unlockedAt, unlockedAt + 24 * 60 * fiveMinutes))
+        assertTrue(AutoLock.expired(unlockedAt, unlockedAt + fiveMinutes, fiveMinutes))
+        assertTrue(AutoLock.expired(unlockedAt, unlockedAt + 24 * 60 * fiveMinutes, fiveMinutes))
     }
 }

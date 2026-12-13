@@ -13,8 +13,8 @@ const INFO_AUTH: &str = "piry/v1/auth";
 const INFO_KEK: &str = "piry/v1/kek";
 const INFO_RECOVERY_AUTH: &str = "piry/v1/recovery-auth";
 const INFO_RECOVERY_KEK: &str = "piry/v1/recovery-kek";
-pub(crate) const AAD_ACCOUNT_KEY: &[u8] = b"piry/v1/account-key";
-pub(crate) const AAD_PRIVATE_KEY: &[u8] = b"piry/v1/private-key";
+const AAD_ACCOUNT_KEY: &[u8] = b"piry/v1/account-key";
+const AAD_PRIVATE_KEY: &[u8] = b"piry/v1/private-key";
 
 /// What the server needs to create an account. All fields are base64; none is secret
 /// to the server except `auth_key`/`recovery_auth`, which it stores only as SHA-256.
@@ -45,6 +45,55 @@ pub struct Unlocked {
     pub account_key: Key,
     pub private_key: Key,
     pub public_key: [u8; 32],
+}
+
+impl Unlocked {
+    /// Keys for a new account: a random account key and X25519 pair.
+    pub fn generate() -> Unlocked {
+        let pair = KeyPair::generate();
+        Unlocked {
+            account_key: Key::random(),
+            private_key: pair.secret.clone(),
+            public_key: pair.public,
+        }
+    }
+
+    /// Open the private key with the account key. The server stores the public key in
+    /// plaintext, so it is recomputed from the private key and a mismatch is refused:
+    /// a tampered bundle cannot make us seal shares to someone else.
+    pub fn open(account_key: Key, bundle: &AccountBundle) -> Result<Unlocked, Error> {
+        let private_key = crypto::unwrap_key(
+            &account_key,
+            &unb64(&bundle.wrapped_private_key)?,
+            AAD_PRIVATE_KEY,
+        )?;
+        let public_key = crypto::public_from_secret(&private_key);
+        if unb64(&bundle.public_key)? != public_key {
+            return Err(Error::Decrypt);
+        }
+        Ok(Unlocked {
+            account_key,
+            private_key,
+            public_key,
+        })
+    }
+
+    /// The bundle that stores these keys, with the account key wrapped by `kek`.
+    pub fn bundle(&self, kek: &Key) -> AccountBundle {
+        AccountBundle {
+            wrapped_by_password: wrap_account_key(kek, &self.account_key),
+            public_key: b64(&self.public_key),
+            wrapped_private_key: b64(&crypto::wrap_key(
+                &self.account_key,
+                &self.private_key,
+                AAD_PRIVATE_KEY,
+            )),
+        }
+    }
+}
+
+fn wrap_account_key(kek: &Key, account_key: &Key) -> String {
+    b64(&crypto::wrap_key(kek, account_key, AAD_ACCOUNT_KEY))
 }
 
 /// Keys derived from the master password.
@@ -164,46 +213,8 @@ pub fn new_recovery(account_key: &Key) -> (String, Zeroizing<String>, String) {
     (
         format_recovery_key(&recovery_key),
         Zeroizing::new(rk.auth.to_b64()),
-        b64(&crypto::wrap_key(&rk.kek, account_key, AAD_ACCOUNT_KEY)),
+        wrap_account_key(&rk.kek, account_key),
     )
-}
-
-/// Create a new account. Returns what to send to the server, the recovery key to
-/// show the user once, and the unlocked keys.
-pub fn register(
-    email: &str,
-    password: &str,
-    kdf: KdfParams,
-) -> Result<(Registration, String, Unlocked), Error> {
-    check_password(password)?;
-    let salt = crypto::random_bytes::<16>();
-    let pk = derive_password_keys(password, &salt, kdf)?;
-    let recovery_key = Key::random();
-    let rk = derive_recovery_keys(&recovery_key);
-    let account_key = Key::random();
-    let pair = KeyPair::generate();
-
-    let reg = Registration {
-        email: normalize_email(email),
-        kdf,
-        salt: b64(&salt),
-        auth_key: Zeroizing::new(pk.auth_key.to_b64()),
-        recovery_auth: Zeroizing::new(rk.auth.to_b64()),
-        wrapped_by_password: b64(&crypto::wrap_key(&pk.kek, &account_key, AAD_ACCOUNT_KEY)),
-        wrapped_by_recovery: b64(&crypto::wrap_key(&rk.kek, &account_key, AAD_ACCOUNT_KEY)),
-        public_key: b64(&pair.public),
-        wrapped_private_key: b64(&crypto::wrap_key(
-            &account_key,
-            &pair.secret,
-            AAD_PRIVATE_KEY,
-        )),
-    };
-    let unlocked = Unlocked {
-        account_key,
-        private_key: pair.secret.clone(),
-        public_key: pair.public,
-    };
-    Ok((reg, format_recovery_key(&recovery_key), unlocked))
 }
 
 fn unlock_with(
@@ -212,27 +223,7 @@ fn unlock_with(
     bundle: &AccountBundle,
 ) -> Result<Unlocked, Error> {
     let account_key = crypto::unwrap_key(kek, &unb64(wrapped_account_key)?, AAD_ACCOUNT_KEY)?;
-    let private_key = crypto::unwrap_key(
-        &account_key,
-        &unb64(&bundle.wrapped_private_key)?,
-        AAD_PRIVATE_KEY,
-    )?;
-    let public_key = checked_public_key(&private_key, bundle)?;
-    Ok(Unlocked {
-        account_key,
-        private_key,
-        public_key,
-    })
-}
-
-/// The server stores our public key in plaintext. Recompute it from the private key
-/// and refuse a mismatch, so a tampered bundle cannot make us seal shares to someone else.
-pub fn checked_public_key(private_key: &Key, bundle: &AccountBundle) -> Result<[u8; 32], Error> {
-    let public_key = crypto::public_from_secret(private_key);
-    if unb64(&bundle.public_key)? != public_key {
-        return Err(Error::Decrypt);
-    }
-    Ok(public_key)
+    Unlocked::open(account_key, bundle)
 }
 
 /// Unlock with the password-derived KEK.
@@ -262,7 +253,7 @@ pub fn change_password(
         kdf,
         salt: b64(&salt),
         auth_key: Zeroizing::new(pk.auth_key.to_b64()),
-        wrapped_by_password: b64(&crypto::wrap_key(&pk.kek, account_key, AAD_ACCOUNT_KEY)),
+        wrapped_by_password: wrap_account_key(&pk.kek, account_key),
     })
 }
 
@@ -272,13 +263,14 @@ mod tests {
 
     // Small params keep tests fast; production uses KdfParams::default().
     const FAST: KdfParams = KdfParams { m: 256, t: 1, p: 1 };
+    const PW: &str = "a long enough password";
+    const SALT: [u8; 16] = [7u8; 16];
 
-    fn bundle(r: &Registration) -> AccountBundle {
-        AccountBundle {
-            wrapped_by_password: r.wrapped_by_password.clone(),
-            public_key: r.public_key.clone(),
-            wrapped_private_key: r.wrapped_private_key.clone(),
-        }
+    /// A new account's keys and their bundle under `PW`.
+    fn account() -> (Unlocked, AccountBundle) {
+        let keys = Unlocked::generate();
+        let bundle = keys.bundle(&derive_password_keys(PW, &SALT, FAST).unwrap().kek);
+        (keys, bundle)
     }
 
     /// Pins password → auth_key/kek so a change to normalization, Argon2id wiring or
@@ -294,17 +286,13 @@ mod tests {
     const KEK_VECTOR: &str = "zOwTiE8vVTiBb1XhqiM37Ea9xemIiwWPP10/Cub+nhE=";
 
     #[test]
-    fn register_login_unlock_roundtrip() {
-        let (reg, _rk, u) =
-            register(" Alice@Example.com ", "a long enough password", FAST).unwrap();
-        assert_eq!(reg.email, "alice@example.com");
-        let pk = derive_password_keys_checked("a long enough password", &reg.salt, FAST);
+    fn password_unlocks_the_bundle() {
+        let (u, bundle) = account();
         // FAST is below the network minimum, so the checked path must refuse it.
+        let pk = derive_password_keys_checked(PW, &b64(&SALT), FAST);
         assert!(matches!(pk, Err(Error::WeakKdf)));
-        let pk = derive_password_keys("a long enough password", &unb64(&reg.salt).unwrap(), FAST)
-            .unwrap();
-        assert_eq!(pk.auth_key.to_b64(), *reg.auth_key);
-        let u2 = unlock(&pk.kek, &bundle(&reg)).unwrap();
+        let pk = derive_password_keys(PW, &SALT, FAST).unwrap();
+        let u2 = unlock(&pk.kek, &bundle).unwrap();
         assert_eq!(u2.account_key, u.account_key);
         assert_eq!(u2.private_key, u.private_key);
         assert_eq!(u2.public_key, u.public_key);
@@ -312,36 +300,44 @@ mod tests {
 
     #[test]
     fn wrong_password_fails_to_unlock() {
-        let (reg, _, _) = register("a@b.c", "a long enough password", FAST).unwrap();
-        let pk =
-            derive_password_keys("wrong password!!", &unb64(&reg.salt).unwrap(), FAST).unwrap();
-        assert!(matches!(
-            unlock(&pk.kek, &bundle(&reg)),
-            Err(Error::Decrypt)
-        ));
+        let (_, bundle) = account();
+        let pk = derive_password_keys("wrong password!!", &SALT, FAST).unwrap();
+        assert!(matches!(unlock(&pk.kek, &bundle), Err(Error::Decrypt)));
     }
 
     #[test]
     fn recovery_then_password_change() {
-        let (reg, rk_str, u) = register("a@b.c", "a long enough password", FAST).unwrap();
+        let (u, bundle) = account();
+        let (rk_str, recovery_auth, wrapped_by_recovery) = new_recovery(&u.account_key);
         // User types it lowercase with spaces.
         let typed = rk_str.replace('-', " ").to_lowercase();
         let rk = derive_recovery_keys(&parse_recovery_key(&typed).unwrap());
-        assert_eq!(rk.auth.to_b64(), *reg.recovery_auth);
-        let u2 = unlock_with_recovery(&rk.kek, &reg.wrapped_by_recovery, &bundle(&reg)).unwrap();
+        assert_eq!(rk.auth.to_b64(), *recovery_auth);
+        let u2 = unlock_with_recovery(&rk.kek, &wrapped_by_recovery, &bundle).unwrap();
         assert_eq!(u2.account_key, u.account_key);
 
         let change = change_password(&u2.account_key, "a brand new password", FAST).unwrap();
         let pk = derive_password_keys("a brand new password", &unb64(&change.salt).unwrap(), FAST)
             .unwrap();
-        let mut b = bundle(&reg);
+        let mut b = bundle.clone();
         b.wrapped_by_password = change.wrapped_by_password;
         assert_eq!(unlock(&pk.kek, &b).unwrap().account_key, u.account_key);
     }
 
     #[test]
     fn debug_output_hides_server_credentials() {
-        let (reg, _, u) = register("a@b.c", "a long enough password", FAST).unwrap();
+        let (u, bundle) = account();
+        let reg = Registration {
+            email: "a@b.c".into(),
+            kdf: FAST,
+            salt: b64(&SALT),
+            auth_key: Zeroizing::new("auth-key-secret".into()),
+            recovery_auth: Zeroizing::new("recovery-auth-secret".into()),
+            wrapped_by_password: bundle.wrapped_by_password,
+            wrapped_by_recovery: String::new(),
+            public_key: bundle.public_key,
+            wrapped_private_key: bundle.wrapped_private_key,
+        };
         let change = change_password(&u.account_key, "a brand new password", FAST).unwrap();
         let shown = format!("{reg:?} {change:?}");
         for secret in [&reg.auth_key, &reg.recovery_auth, &change.auth_key] {
@@ -351,12 +347,10 @@ mod tests {
 
     #[test]
     fn swapped_public_key_is_refused() {
-        let (reg, _, _) = register("a@b.c", "a long enough password", FAST).unwrap();
-        let pk = derive_password_keys("a long enough password", &unb64(&reg.salt).unwrap(), FAST)
-            .unwrap();
-        let mut b = bundle(&reg);
-        b.public_key = b64(&KeyPair::generate().public);
-        assert!(matches!(unlock(&pk.kek, &b), Err(Error::Decrypt)));
+        let (_, mut bundle) = account();
+        let pk = derive_password_keys(PW, &SALT, FAST).unwrap();
+        bundle.public_key = b64(&KeyPair::generate().public);
+        assert!(matches!(unlock(&pk.kek, &bundle), Err(Error::Decrypt)));
     }
 
     #[test]
@@ -371,7 +365,7 @@ mod tests {
     #[test]
     fn short_password_rejected() {
         assert!(matches!(
-            register("a@b.c", "short", FAST),
+            change_password(&Key::random(), "short", FAST),
             Err(Error::WeakPassword)
         ));
     }

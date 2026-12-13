@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::account::{self, AccountBundle, Registration, Unlocked};
 use crate::client::{Client, Prelogin};
-use crate::crypto::{self, b64, unb64, KdfParams, Key, KeyPair};
+use crate::crypto::{self, b64, unb64, KdfParams};
 use crate::Error;
 
 pub const HEADER_VERSION: u32 = 1;
@@ -58,7 +58,7 @@ impl LocalHeader {
 
 /// Body for `POST /v1/register` built from a local vault, plus the updated header
 /// and the new recovery key to show once.
-pub struct SyncSignup {
+pub(crate) struct SyncSignup {
     pub registration: Registration,
     pub header: LocalHeader,
     pub recovery_key: String,
@@ -74,37 +74,17 @@ fn create_with(password: &str, kdf: KdfParams) -> Result<(Client, LocalHeader, S
     account::check_password(password)?;
     let salt = crypto::random_bytes::<16>();
     let pk = account::derive_password_keys(password, &salt, kdf)?;
-    let account_key = Key::random();
-    let pair = KeyPair::generate();
-    let (recovery_key, _recovery_auth, wrapped_by_recovery) = account::new_recovery(&account_key);
+    let keys = Unlocked::generate();
+    let (recovery_key, _recovery_auth, wrapped_by_recovery) =
+        account::new_recovery(&keys.account_key);
     let header = LocalHeader {
         version: HEADER_VERSION,
         kdf,
         salt: b64(&salt),
-        bundle: AccountBundle {
-            wrapped_by_password: b64(&crypto::wrap_key(
-                &pk.kek,
-                &account_key,
-                account::AAD_ACCOUNT_KEY,
-            )),
-            public_key: b64(&pair.public),
-            wrapped_private_key: b64(&crypto::wrap_key(
-                &account_key,
-                &pair.secret,
-                account::AAD_PRIVATE_KEY,
-            )),
-        },
+        bundle: keys.bundle(&pk.kek),
         wrapped_by_recovery: Some(wrapped_by_recovery),
     };
-    let client = Client::from_keys(
-        Unlocked {
-            account_key,
-            private_key: pair.secret.clone(),
-            public_key: pair.public,
-        },
-        None,
-    )?;
-    Ok((client, header, recovery_key))
+    Ok((Client::from_keys(keys, None)?, header, recovery_key))
 }
 
 /// Unlock with the master password. Refuses KDF parameters below the minimum, so an
@@ -138,7 +118,11 @@ pub fn unlock_with_recovery(
         .wrapped_by_recovery
         .as_deref()
         .ok_or(Error::NotFound)?;
-    Client::open_with_recovery(recovery_key, wrapped, &header.bundle, cache)
+    let rk = account::derive_recovery_keys(&account::parse_recovery_key(recovery_key)?);
+    Client::from_keys(
+        account::unlock_with_recovery(&rk.kek, wrapped, &header.bundle)?,
+        cache,
+    )
 }
 
 /// Rewrap the account key under a new master password. Items are untouched.
@@ -158,11 +142,7 @@ fn change_password_with(
     new_password: &str,
     kdf: KdfParams,
 ) -> Result<LocalHeader, Error> {
-    let change = account::change_password(
-        &Key::from_slice(&client.account_key_for_keystore())?,
-        new_password,
-        kdf,
-    )?;
+    let change = account::change_password(client.account_key(), new_password, kdf)?;
     let mut out = header.clone();
     out.kdf = change.kdf;
     out.salt = change.salt;
@@ -175,10 +155,9 @@ fn change_password_with(
 /// The master password must be the vault's current one: it is checked against the
 /// header, then used to derive the server login key with the stored salt. A new
 /// recovery key is made, because the server must store its hash and the old one
-/// may have been written down next to a local-only vault. Nothing changes until
-/// the platform stores the returned header; once the server accepts the
-/// registration, call [`Client::detach_sync`] so every local item uploads.
-pub fn sync_signup(
+/// may have been written down next to a local-only vault. Nothing changes here:
+/// [`crate::flow::SignUpFlow`] registers it and resets the client's server state.
+pub(crate) fn sync_signup(
     client: &Client,
     header: &LocalHeader,
     email: &str,
@@ -190,8 +169,8 @@ pub fn sync_signup(
     if !check.same_account(client) {
         return Err(Error::Decrypt);
     }
-    let account_key = Key::from_slice(&client.account_key_for_keystore())?;
-    let (recovery_key, recovery_auth, wrapped_by_recovery) = account::new_recovery(&account_key);
+    let (recovery_key, recovery_auth, wrapped_by_recovery) =
+        account::new_recovery(client.account_key());
     let registration = Registration {
         email: account::normalize_email(email),
         kdf: header.kdf,
@@ -276,13 +255,13 @@ mod tests {
     fn sync_signup_registers_the_same_vault() {
         let (mut c, h, old_rk) = create_with(PW, FAST).unwrap();
         let id = c.upsert(None, None, &note("Wifi")).unwrap();
-        c.ack_push(&id, 3); // pretend an earlier server saw it
+        c.vault.ack_push(&id, 3); // pretend an earlier server saw it
         assert!(matches!(
             sync_signup(&c, &h, "a@b.c", "wrong password!!"),
             Err(Error::Decrypt)
         ));
         let s = sync_signup(&c, &h, " A@B.c ", PW).unwrap();
-        c.detach_sync();
+        c.vault.detach();
         assert_eq!(s.registration.email, "a@b.c");
         assert_ne!(s.recovery_key, old_rk);
         // The server login derives the same keys from the stored salt.
@@ -293,10 +272,10 @@ mod tests {
         assert!(unlock_with_recovery(&s.header, &s.recovery_key, None).is_ok());
         assert!(unlock_with_recovery(&s.header, &old_rk, None).is_err());
         // Every own item is pending upload from rev 0.
-        let ops = c.push_ops();
+        let ops = c.vault.push_ops();
         assert_eq!(ops.len(), 1);
         assert_eq!(ops[0].1.base_rev, 0);
-        assert_eq!(c.cursor(), 0);
+        assert_eq!(c.vault.cursor, 0);
     }
 
     #[test]

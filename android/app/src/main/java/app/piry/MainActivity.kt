@@ -34,8 +34,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import uniffi.piry_ffi.FieldInput
 import uniffi.piry_ffi.Summary
 import uniffi.piry_ffi.generatePassword
+import uniffi.piry_ffi.itemSchema
 import uniffi.piry_ffi.totp
 import javax.crypto.Cipher
 
@@ -78,14 +80,14 @@ class MainActivity : FragmentActivity() {
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
-    /** Copy as sensitive (hidden from clipboard previews) and clear after 30 s. */
+    /** Copy as sensitive (hidden from clipboard previews) and clear after the core's clipboard delay. */
     fun copy(label: String, value: String) {
         val cm = getSystemService(ClipboardManager::class.java)
         val clip = ClipData.newPlainText(label, value).apply {
             description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
         }
         cm.setPrimaryClip(clip)
-        Handler(Looper.getMainLooper()).postDelayed({ runCatching { cm.clearPrimaryClip() } }, 30_000)
+        Handler(Looper.getMainLooper()).postDelayed({ runCatching { cm.clearPrimaryClip() } }, SCHEMA.defaults.clipboardClearSecs.toLong() * 1000)
         toast("$label copied")
     }
 
@@ -107,8 +109,8 @@ class MainActivity : FragmentActivity() {
     /** Run blocking work off the main thread and show a short error on failure (never secret values). */
     private suspend fun <T> work(block: () -> T): T? = try {
         withContext(Dispatchers.IO) { block() }
-    } catch (e: Api.HttpException) {
-        toast(e.code.ifEmpty { "Server error ${e.status}" }); null
+    } catch (e: uniffi.piry_ffi.PiryException.Server) {
+        toast(e.code ?: "Server error ${e.status}"); null
     } catch (e: uniffi.piry_ffi.PiryException) {
         toast(e.message ?: "Error"); null
     } catch (e: java.io.IOException) {
@@ -278,8 +280,8 @@ class MainActivity : FragmentActivity() {
                 Box {
                     FloatingActionButton({ addMenu = true }) { Text("+") }
                     DropdownMenu(addMenu, { addMenu = false }) {
-                        listOf("login", "password", "card", "identity", "note", "api_key").forEach { k ->
-                            DropdownMenuItem({ Text(kindLabel(k)) }, { addMenu = false; screen = Screen.Edit(null, k) })
+                        SCHEMA.kinds.forEach { k ->
+                            DropdownMenuItem({ Text(k.label) }, { addMenu = false; screen = Screen.Edit(null, k.kind) })
                         }
                     }
                 }
@@ -308,11 +310,13 @@ class MainActivity : FragmentActivity() {
             Row { TextButton({ screen = Screen.List }) { Text("← Back") }; Spacer(Modifier.weight(1f)); TextButton({ screen = Screen.Edit(id, kind) }) { Text("Edit") } }
             Text(item.getString("name"), style = MaterialTheme.typography.headlineSmall)
             val sub = item.optJSONObject(kind)
+            val specs = kindOf(kind)?.fields.orEmpty()
             if (sub != null) for (key in sub.keys()) {
                 val v = sub.get(key)
-                if (key == "totp" && v is String && v.isNotBlank()) TotpRow(v)
-                else if (v is JSONArray) for (i in 0 until v.length()) FieldRow(key, v.getString(i), false)
-                else FieldRow(key, v.toString(), key in SECRET_KEYS)
+                val f = specs.find { it.key == key }
+                if (f?.input == FieldInput.TOTP && v is String && v.isNotBlank()) TotpRow(v)
+                else if (v is JSONArray) for (i in 0 until v.length()) FieldRow(f?.label ?: key, v.getString(i), false)
+                else FieldRow(f?.label ?: key, v.toString(), f?.secret == true)
             }
             val fields = item.optJSONArray("fields")
             if (fields != null) for (i in 0 until fields.length()) fields.getJSONObject(i).let { FieldRow(it.getString("name"), it.getString("value"), it.optBoolean("hidden")) }
@@ -354,20 +358,23 @@ class MainActivity : FragmentActivity() {
         var name by remember { mutableStateOf(original.optString("name")) }
         var notes by remember { mutableStateOf(original.optString("notes")) }
         var favorite by remember { mutableStateOf(original.optBoolean("favorite")) }
-        val fieldNames = EDIT_FIELDS[kind] ?: emptyList()
+        val specs = kindOf(kind)?.fields.orEmpty()
         val values = remember { mutableStateMapOf<String, String>().apply {
-            fieldNames.forEach { f -> put(f, if (f == "uris") sub.optJSONArray("uris")?.let { a -> (0 until a.length()).joinToString("\n") { a.getString(it) } } ?: "" else sub.optString(f)) }
+            specs.forEach { f -> put(f.key, if (f.input == FieldInput.LIST) sub.optJSONArray(f.key)?.let { a -> (0 until a.length()).joinToString("\n") { a.getString(it) } } ?: "" else sub.optString(f.key)) }
         } }
         Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(if (id == null) "New ${kindLabel(kind)}" else "Edit", style = MaterialTheme.typography.headlineSmall)
             OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            fieldNames.forEach { f ->
-                if (f in SECRET_KEYS) {
-                    PasswordField(values[f] ?: "", { values[f] = it }, f.replace('_', ' '))
-                    if (f == "password" || f == "secret") TextButton({ values[f] = generatePassword(20u, true) }) { Text("Generate") }
+            specs.forEach { f ->
+                if (f.secret) {
+                    PasswordField(values[f.key] ?: "", { values[f.key] = it }, f.label)
+                    if (f.input == FieldInput.GENERATED) TextButton({
+                        values[f.key] = generatePassword(SCHEMA.defaults.passwordLength, SCHEMA.defaults.passwordSymbols)
+                    }) { Text("Generate") }
                 } else {
-                    OutlinedTextField(values[f] ?: "", { values[f] = it }, label = { Text(if (f == "uris") "Websites (one per line)" else f.replace('_', ' ')) },
-                        singleLine = f != "uris", modifier = Modifier.fillMaxWidth())
+                    val list = f.input == FieldInput.LIST
+                    OutlinedTextField(values[f.key] ?: "", { values[f.key] = it }, label = { Text(if (list) "${f.label} (one per line)" else f.label) },
+                        singleLine = !list, modifier = Modifier.fillMaxWidth())
                 }
             }
             OutlinedTextField(notes, { notes = it }, label = { Text("Notes") }, modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp))
@@ -375,11 +382,11 @@ class MainActivity : FragmentActivity() {
             Button({
                 // Start from the original JSON so fields this form does not show are kept.
                 val out = JSONObject(original.toString()).put("name", name.ifBlank { "Untitled" }).put("notes", notes).put("favorite", favorite)
-                if (fieldNames.isNotEmpty()) {
+                if (specs.isNotEmpty()) {
                     val s = out.optJSONObject(kind) ?: JSONObject()
-                    fieldNames.forEach { f ->
-                        val v = values[f] ?: ""
-                        if (f == "uris") s.put(f, JSONArray(v.lines().map(String::trim).filter(String::isNotEmpty))) else s.put(f, v)
+                    specs.forEach { f ->
+                        val v = values[f.key] ?: ""
+                        if (f.input == FieldInput.LIST) s.put(f.key, JSONArray(v.lines().map(String::trim).filter(String::isNotEmpty))) else s.put(f.key, v)
                     }
                     out.put(kind, s)
                 }
@@ -438,18 +445,9 @@ class MainActivity : FragmentActivity() {
     }
 
     companion object {
-        val SECRET_KEYS = setOf("password", "secret", "number", "code", "totp")
-        val EDIT_FIELDS = mapOf(
-            "login" to listOf("username", "password", "uris", "totp"),
-            "password" to listOf("secret"),
-            "card" to listOf("cardholder", "number", "brand", "exp_month", "exp_year", "code"),
-            "identity" to listOf("title", "first_name", "last_name", "email", "phone", "address", "city", "postal_code", "country"),
-            "api_key" to listOf("key", "secret", "endpoint"),
-            "note" to emptyList(),
-        )
-        fun kindLabel(k: String) = when (k) {
-            "login" -> "Login"; "password" -> "Password"; "card" -> "Card"; "identity" -> "Identity"
-            "note" -> "Secure note"; "api_key" -> "API key"; else -> k
-        }
+        /** Item types, their fields and the shared defaults, from the core. */
+        val SCHEMA = itemSchema()
+        fun kindOf(k: String) = SCHEMA.kinds.find { it.kind == k }
+        fun kindLabel(k: String) = kindOf(k)?.label ?: k
     }
 }

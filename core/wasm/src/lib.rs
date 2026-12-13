@@ -2,11 +2,11 @@
 //! Values cross as JSON strings; errors cross as plain messages without secrets.
 #![forbid(unsafe_code)]
 
-use piry_core::account::{AccountBundle, PasswordKeys};
+use piry_core::account::AccountBundle;
 use piry_core::client::{self, Client, Prelogin};
+use piry_core::flow::{self, FlowError, Response, Step, SyncAccount};
 use piry_core::item::Item;
 use piry_core::local::{self, LocalHeader};
-use piry_core::sync::{RemoteItem, SyncResponse};
 use wasm_bindgen::prelude::*;
 
 fn err(e: piry_core::Error) -> JsError {
@@ -19,69 +19,6 @@ fn parse<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, JsError> {
 
 fn to_json<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).expect("serializes")
-}
-
-/// Keys from the master password. The KEK stays inside wasm memory.
-#[wasm_bindgen]
-pub struct LoginKeys(PasswordKeys);
-
-#[wasm_bindgen]
-impl LoginKeys {
-    #[wasm_bindgen(js_name = authKey)]
-    pub fn auth_key(&self) -> String {
-        self.0.auth_key.to_b64()
-    }
-
-    pub fn open(
-        &self,
-        bundle_json: &str,
-        cache_json: Option<String>,
-    ) -> Result<WasmClient, JsError> {
-        let bundle: AccountBundle = parse(bundle_json)?;
-        Ok(WasmClient(
-            Client::open(&self.0.kek, &bundle, cache_json.as_deref()).map_err(err)?,
-        ))
-    }
-}
-
-#[wasm_bindgen(js_name = deriveLogin)]
-pub fn derive_login(password: &str, prelogin_json: &str) -> Result<LoginKeys, JsError> {
-    let p: Prelogin = parse(prelogin_json)?;
-    Ok(LoginKeys(client::derive_login(password, &p).map_err(err)?))
-}
-
-/// Returns `{registration, recoveryKey}` as JSON plus the client via `takeClient`.
-#[wasm_bindgen]
-pub struct Registered {
-    client: Option<Client>,
-    registration: String,
-    recovery_key: String,
-}
-
-#[wasm_bindgen]
-impl Registered {
-    #[wasm_bindgen(getter)]
-    pub fn registration(&self) -> String {
-        self.registration.clone()
-    }
-    #[wasm_bindgen(getter, js_name = recoveryKey)]
-    pub fn recovery_key(&self) -> String {
-        self.recovery_key.clone()
-    }
-    #[wasm_bindgen(js_name = takeClient)]
-    pub fn take_client(&mut self) -> Option<WasmClient> {
-        self.client.take().map(WasmClient)
-    }
-}
-
-#[wasm_bindgen]
-pub fn register(email: &str, password: &str) -> Result<Registered, JsError> {
-    let (c, reg, recovery_key) = Client::register(email, password).map_err(err)?;
-    Ok(Registered {
-        client: Some(c),
-        registration: to_json(&reg),
-        recovery_key,
-    })
 }
 
 /// Re-open after a service worker restart with the account key kept in session storage.
@@ -170,6 +107,12 @@ pub fn generate_password(length: usize, symbols: bool) -> String {
     piry_core::generator::generate_password(length, symbols)
 }
 
+/// `{kinds, defaults}`: each item type's fields and the shared defaults (core `schema`).
+#[wasm_bindgen(js_name = itemSchema)]
+pub fn item_schema() -> String {
+    to_json(&piry_core::schema::SCHEMA)
+}
+
 #[wasm_bindgen(js_name = uriMatches)]
 pub fn uri_matches(saved: &str, page: &str) -> bool {
     client::uri_matches(saved, page)
@@ -207,44 +150,6 @@ impl WasmClient {
         self.0.delete(id).map_err(err)
     }
 
-    pub fn cursor(&self) -> f64 {
-        self.0.cursor() as f64
-    }
-
-    /// Returns ids whose revision went backwards.
-    #[wasm_bindgen(js_name = applyPull)]
-    pub fn apply_pull(&mut self, sync_json: &str) -> Result<Vec<String>, JsError> {
-        let resp: SyncResponse = parse(sync_json)?;
-        Ok(self.0.apply_pull(resp).rollback_suspected)
-    }
-
-    /// `[{id, method, body}]` to send to `/v1/items/{id}`.
-    #[wasm_bindgen(js_name = pushOps)]
-    pub fn push_ops(&self) -> String {
-        let ops: Vec<_> = self
-            .0
-            .push_ops()
-            .into_iter()
-            .map(|(id, op)| serde_json::json!({"id": id, "method": if op.deleted { "DELETE" } else { "PUT" }, "body": to_json(&op)}))
-            .collect();
-        to_json(&ops)
-    }
-
-    #[wasm_bindgen(js_name = ackPush)]
-    pub fn ack_push(&mut self, id: &str, rev: f64) {
-        self.0.ack_push(id, rev as i64)
-    }
-
-    #[wasm_bindgen(js_name = resolveConflict)]
-    pub fn resolve_conflict(
-        &mut self,
-        id: &str,
-        current_json: &str,
-    ) -> Result<Option<String>, JsError> {
-        let current: RemoteItem = parse(current_json)?;
-        self.0.resolve_conflict(id, current).map_err(err)
-    }
-
     #[wasm_bindgen(js_name = importItems)]
     pub fn import_items(&mut self, format: &str, data: &str) -> Result<u32, JsError> {
         Ok(self.0.import(format, data).map_err(err)? as u32)
@@ -265,32 +170,6 @@ impl WasmClient {
         Ok(self.0.restore_backup(data, password).map_err(err)? as u32)
     }
 
-    /// Turn on sync with a new account holding this vault. `password` must be the
-    /// current master password. Returns `{registration, header, recoveryKey}` as JSON.
-    /// Changes nothing: once the server accepted it, store the header and call `detachSync`.
-    #[wasm_bindgen(js_name = syncSignup)]
-    pub fn sync_signup(
-        &self,
-        header_json: &str,
-        email: &str,
-        password: &str,
-    ) -> Result<String, JsError> {
-        let h = LocalHeader::from_json(header_json).map_err(err)?;
-        let s = local::sync_signup(&self.0, &h, email, password).map_err(err)?;
-        Ok(serde_json::json!({
-            "registration": to_json(&s.registration),
-            "header": s.header.to_json(),
-            "recoveryKey": s.recovery_key,
-        })
-        .to_string())
-    }
-
-    /// Forget server state and mark every own item for upload (after a new sync signup).
-    #[wasm_bindgen(js_name = detachSync)]
-    pub fn detach_sync(&mut self) {
-        self.0.detach_sync()
-    }
-
     /// After signing in to a sync account: bring a local vault's items into this client.
     #[wasm_bindgen(js_name = mergeLocal)]
     pub fn merge_local(&mut self, local: &WasmClient) -> Result<u32, JsError> {
@@ -301,5 +180,162 @@ impl WasmClient {
     #[wasm_bindgen(js_name = matchingLogins)]
     pub fn matching_logins(&self, page_url: &str) -> String {
         to_json(&self.0.matching_logins(page_url))
+    }
+}
+
+fn response(status: Option<u16>, body: &Option<String>) -> Option<Response<'_>> {
+    status.map(|status| Response {
+        status,
+        body: body.as_deref().unwrap_or(""),
+    })
+}
+
+/// The request a flow names next, as `{method, path, body}` JSON, or `None` once it
+/// is done, after `done` took its result. Errors read as the server's error code, or
+/// `server error <status>`.
+fn step<T>(
+    next: Result<Step<T>, FlowError>,
+    done: impl FnOnce(T),
+) -> Result<Option<String>, JsError> {
+    match next.map_err(|e| JsError::new(&e.to_string()))? {
+        Step::Send(req) => Ok(Some(to_json(&req))),
+        Step::Done(out) => {
+            done(out);
+            Ok(None)
+        }
+    }
+}
+
+/// `{header, email, token}`: what the extension stores while sync is on.
+fn account_json(a: &SyncAccount) -> serde_json::Value {
+    serde_json::json!({"header": a.header, "email": a.email, "token": a.token})
+}
+
+/// One sync round (design.md §4.1). Call `next(client)` to start, then
+/// `next(client, status, body)` with the answer to each request it returns, until it
+/// returns undefined.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct SyncFlow {
+    flow: flow::SyncFlow,
+    warnings: Vec<String>,
+}
+
+#[wasm_bindgen]
+impl SyncFlow {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> SyncFlow {
+        SyncFlow::default()
+    }
+
+    pub fn next(
+        &mut self,
+        client: &mut WasmClient,
+        status: Option<u16>,
+        body: Option<String>,
+    ) -> Result<Option<String>, JsError> {
+        let warnings = &mut self.warnings;
+        step(
+            self.flow.next(&mut client.0, response(status, &body)),
+            |w| *warnings = w,
+        )
+    }
+
+    /// Once done: ids whose revision went backwards (possible server rollback).
+    pub fn warnings(&self) -> Vec<String> {
+        self.warnings.clone()
+    }
+}
+
+/// Turn on sync with a new account holding this vault. Driven like [`SyncFlow`].
+#[wasm_bindgen]
+pub struct SignUpFlow {
+    flow: flow::SignUpFlow,
+    done: Option<flow::SignedUp>,
+}
+
+#[wasm_bindgen]
+impl SignUpFlow {
+    /// `password` must be the vault's master password (checked with Argon2id).
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        client: &WasmClient,
+        header_json: &str,
+        email: &str,
+        password: &str,
+    ) -> Result<SignUpFlow, JsError> {
+        let h = LocalHeader::from_json(header_json).map_err(err)?;
+        Ok(SignUpFlow {
+            flow: flow::SignUpFlow::new(&client.0, &h, email, password).map_err(err)?,
+            done: None,
+        })
+    }
+
+    pub fn next(
+        &mut self,
+        client: &mut WasmClient,
+        status: Option<u16>,
+        body: Option<String>,
+    ) -> Result<Option<String>, JsError> {
+        let done = &mut self.done;
+        step(
+            self.flow.next(&mut client.0, response(status, &body)),
+            |up| *done = Some(up),
+        )
+    }
+
+    /// Once done: `{header, email, token, recoveryKey}` as JSON. Show the recovery key
+    /// once; the old one stops working.
+    pub fn result(&self) -> Option<String> {
+        self.done.as_ref().map(|up| {
+            let mut v = account_json(&up.account);
+            v["recoveryKey"] = up.recovery_key.clone().into();
+            v.to_string()
+        })
+    }
+}
+
+/// Turn on sync by signing in to an existing account. Driven like [`SyncFlow`], without
+/// a client.
+#[wasm_bindgen]
+pub struct SignInFlow {
+    flow: flow::SignInFlow,
+    account: Option<SyncAccount>,
+    client: Option<Client>,
+}
+
+#[wasm_bindgen]
+impl SignInFlow {
+    #[wasm_bindgen(constructor)]
+    pub fn new(email: &str, password: &str) -> SignInFlow {
+        SignInFlow {
+            flow: flow::SignInFlow::new(email, password),
+            account: None,
+            client: None,
+        }
+    }
+
+    pub fn next(
+        &mut self,
+        status: Option<u16>,
+        body: Option<String>,
+    ) -> Result<Option<String>, JsError> {
+        let (account, client) = (&mut self.account, &mut self.client);
+        step(self.flow.next(response(status, &body)), |signed| {
+            *account = Some(signed.account);
+            *client = Some(signed.client);
+        })
+    }
+
+    /// Once done: `{header, email, token}` as JSON.
+    pub fn result(&self) -> Option<String> {
+        self.account.as_ref().map(|a| account_json(a).to_string())
+    }
+
+    /// Once done: the account's client, without the local vault's items. Bring those
+    /// in with `mergeLocal`. Returns it once.
+    #[wasm_bindgen(js_name = takeClient)]
+    pub fn take_client(&mut self) -> Option<WasmClient> {
+        self.client.take().map(WasmClient)
     }
 }

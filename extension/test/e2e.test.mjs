@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
-import { apiCall, apiJson, sync } from "../src/sync.js";
+import { apiCall, drive } from "../src/sync.js";
 
 const require = createRequire(import.meta.url);
 const piry = require("../build/node-pkg/piry_wasm.js");
@@ -41,36 +41,51 @@ after(() => {
   if (persistDir && existsSync(persistDir)) rmSync(persistDir, { recursive: true, force: true });
 });
 
-async function login(email, password) {
-  const prelogin = await apiJson(server, null, "POST", "/v1/prelogin", JSON.stringify({ email }));
-  const keys = piry.deriveLogin(password, JSON.stringify(prelogin));
-  const res = await apiJson(server, null, "POST", "/v1/login", JSON.stringify({ email, auth_key: keys.authKey() }));
-  return { client: keys.open(JSON.stringify(res.bundle), null), http: (m, p, b) => apiCall(server, res.token, m, p, b) };
+/** Turn on sync for a vault with a new account. Returns {header, email, token, recoveryKey}. */
+async function signUp(client, header, email, password) {
+  const flow = new piry.SignUpFlow(client, header, email, password);
+  await drive(server, null, (status, body) => flow.next(client, status, body));
+  return JSON.parse(flow.result());
+}
+
+/** Sign in to an existing account as a new device. */
+async function signIn(email, password) {
+  const flow = new piry.SignInFlow(email, password);
+  await drive(server, null, (status, body) => flow.next(status, body));
+  return { token: JSON.parse(flow.result()).token, client: flow.takeClient() };
+}
+
+/** One sync round. Returns the rollback warnings. */
+async function sync({ client, token }) {
+  const flow = new piry.SyncFlow();
+  await drive(server, token, (status, body) => flow.next(client, status, body));
+  return flow.warnings();
 }
 
 test("register, sync across two devices, conflict copy, wrong password", { timeout: 120_000 }, async () => {
   const email = `e2e-${Date.now()}@example.com`;
   const password = "correct horse battery staple";
 
-  const reg = piry.register(email, password);
-  await apiJson(server, null, "POST", "/v1/register", reg.registration);
-  assert.match(reg.recoveryKey, /^([A-Z2-7]{4}-){12}[A-Z2-7]{4}$/);
+  const created = piry.createLocalVault(password);
+  const up = await signUp(created.takeClient(), created.header, ` ${email.toUpperCase()}`, password);
+  assert.equal(up.email, email);
+  assert.match(up.recoveryKey, /^([A-Z2-7]{4}-){12}[A-Z2-7]{4}$/);
 
-  const a = await login(email, password);
-  const b = await login(email, password);
+  const a = await signIn(email, password);
+  const b = await signIn(email, password);
 
   const id = a.client.upsert(null, JSON.stringify({ type: "login", name: "GitHub", login: { username: "octo", password: "pw-1", uris: ["https://github.com"] } }));
-  await sync(a.client, a.http);
-  await sync(b.client, b.http);
+  assert.deepEqual(await sync(a), []);
+  await sync(b);
   assert.equal(JSON.parse(b.client.get(id)).login.password, "pw-1");
   assert.equal(JSON.parse(b.client.matchingLogins("https://github.com/login")).length, 1);
 
   // Concurrent edits: A wins the race, B's edit becomes a conflict copy.
   a.client.upsert(id, JSON.stringify({ type: "login", name: "GitHub", login: { username: "octo", password: "pw-a" } }));
   b.client.upsert(id, JSON.stringify({ type: "login", name: "GitHub", login: { username: "octo", password: "pw-b" } }));
-  await sync(a.client, a.http);
-  await sync(b.client, b.http);
-  await sync(a.client, a.http);
+  await sync(a);
+  await sync(b);
+  await sync(a);
   const names = (c) => JSON.parse(c.summaries()).map((s) => s.name).sort();
   assert.deepEqual(names(a.client), ["GitHub", "GitHub (conflict)"]);
   assert.deepEqual(names(b.client), names(a.client));
@@ -79,25 +94,30 @@ test("register, sync across two devices, conflict copy, wrong password", { timeo
   // The server only ever saw ciphertext.
   const raw = await apiCall(server, null, "GET", "/v1/sync?since=0");
   assert.equal(raw.status, 401);
-  const pulled = (await b.http("GET", "/v1/sync?since=0")).text;
+  const pulled = (await apiCall(server, b.token, "GET", "/v1/sync?since=0")).text;
   assert.ok(!pulled.includes("pw-a") && !pulled.includes("GitHub") && !pulled.includes("octo"));
 
   // Wrong password fails at login, not later.
-  const prelogin = await apiJson(server, null, "POST", "/v1/prelogin", JSON.stringify({ email }));
-  const bad = piry.deriveLogin("wrong password here", JSON.stringify(prelogin));
-  await assert.rejects(apiJson(server, null, "POST", "/v1/login", JSON.stringify({ email, auth_key: bad.authKey() })), /bad_credentials/);
+  await assert.rejects(signIn(email, "wrong password here"), /^Error: bad_credentials$/);
 });
 
 test("import, plaintext export and encrypted backup through the wasm build", { timeout: 60_000 }, () => {
-  const reg = piry.register(`io-${Date.now()}@example.com`, "correct horse battery staple");
-  const c = reg.takeClient();
+  const c = piry.createLocalVault("correct horse battery staple").takeClient();
   assert.equal(c.importItems("chrome_csv", "name,url,username,password\nGH,https://github.com,octo,pw1\n"), 1);
   assert.equal(JSON.parse(c.exportBitwarden()).items[0].login.password, "pw1");
   const backup = c.createBackup("backup password 123");
   assert.ok(!backup.includes("pw1"));
-  const fresh = piry.register(`io2-${Date.now()}@example.com`, "correct horse battery staple").takeClient();
+  const fresh = piry.createLocalVault("correct horse battery staple").takeClient();
   assert.equal(fresh.restoreBackup(backup, "backup password 123"), 1);
   assert.throws(() => fresh.restoreBackup(backup, "wrong password 1234"), /decryption failed/);
+});
+
+test("item types, their fields and the shared defaults come from the core", () => {
+  const schema = JSON.parse(piry.itemSchema());
+  assert.deepEqual(schema.kinds.map((k) => k.kind), ["login", "password", "card", "identity", "note", "api_key"]);
+  const apiKey = schema.kinds.find((k) => k.kind === "api_key").fields;
+  assert.deepEqual(apiKey.filter((f) => f.secret).map((f) => f.key), ["key", "secret"]);
+  assert.deepEqual(schema.defaults, { password_length: 20, password_symbols: true, auto_lock_secs: 300, clipboard_clear_secs: 30 });
 });
 
 test("local vault first, then opt-in sync: new account and merge into existing", { timeout: 120_000 }, async () => {
@@ -114,24 +134,21 @@ test("local vault first, then opt-in sync: new account and merge into existing",
 
   // Turn on sync with a new account: the server accepts the local keys and the items upload.
   const email = `local-${Date.now()}@example.com`;
-  const s = JSON.parse(reopened.syncSignup(header, email, password));
-  assert.notEqual(s.recoveryKey, created.recoveryKey);
-  await apiJson(server, null, "POST", "/v1/register", s.registration);
-  reopened.detachSync();
-  const session = await apiJson(server, null, "POST", "/v1/login", JSON.stringify({ email, auth_key: JSON.parse(s.registration).auth_key }));
-  await sync(reopened, (m, p, b) => apiCall(server, session.token, m, p, b));
+  const up = await signUp(reopened, header, email, password);
+  assert.notEqual(up.recoveryKey, created.recoveryKey);
+  await sync({ client: reopened, token: up.token });
 
   // A second device signs in with the same master password and sees the local item.
-  const other = await login(email, password);
-  await sync(other.client, other.http);
+  const other = await signIn(email, password);
+  await sync(other);
   assert.equal(JSON.parse(other.client.get(id)).login.password, "local-pw");
 
   // A third device made its own local vault, then signs in to that account: its items merge in.
   const third = piry.createLocalVault("another long password").takeClient();
   third.upsert(null, JSON.stringify({ type: "note", name: "Wifi", notes: "router" }));
-  const joined = await login(email, password);
+  const joined = await signIn(email, password);
   assert.equal(joined.client.mergeLocal(third), 1);
-  await sync(joined.client, joined.http);
-  await sync(other.client, other.http);
+  await sync(joined);
+  await sync(other);
   assert.deepEqual(JSON.parse(other.client.summaries()).map((x) => x.name).sort(), ["Bank", "Wifi"]);
 });

@@ -14,6 +14,12 @@ use serde_json::{json, Value};
 use tauri::{Manager, State};
 use vault::{App, Res};
 
+/// Each item type's fields and the shared defaults, for the UI to build its forms from.
+#[tauri::command]
+fn schema() -> piry_core::schema::Schema {
+    piry_core::schema::SCHEMA
+}
+
 #[tauri::command]
 fn status(s: State<App>) -> Value {
     s.with(|v| v.status())
@@ -184,6 +190,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            schema,
             status,
             touch,
             create,

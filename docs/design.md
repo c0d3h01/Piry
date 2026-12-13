@@ -72,6 +72,8 @@ Turning on sync is opt-in (decisions.md D26):
 ```
 `type` is one of `login`, `password` (standalone passphrase), `card`, `identity`, `note`, `api_key`, each with its own sub-object. Unknown fields are preserved on round-trip so older clients do not drop data.
 
+`core/src/schema.rs` lists each type's label and the fields of its sub-object. A field has a key, a label, a secret flag, and an input kind: `text`, `generated` (offers the password generator), `list` (one value per line), or `totp`. The same module holds the defaults every client shares: generated passwords of 20 characters with symbols, auto-lock after 5 minutes idle, and the clipboard cleared after 30 seconds. Clients build their forms and detail views from it and mask every secret field. They read it with `item_schema()` (UniFFI), `itemSchema()` (wasm), or the desktop `schema` command.
+
 ### 2.2 D1 schema (server)
 - `accounts(id, email UNIQUE, kdf JSON, salt, auth_hash, recovery_auth_hash, wrapped_by_password, wrapped_by_recovery, public_key, wrapped_private_key, created_at)`
 - `sessions(token_hash PK, account_id, expires_at, kind)` (`kind`: `session` or `recovery`)
@@ -134,6 +136,20 @@ Failures are keyed by email and IP together, so failures from one address cannot
 - Item ids are 128 random bits as 32 lowercase hex characters, made by the core. The core skips a pulled item with any other id, and refuses a `409` whose current item has another id or a lower `rev` than one it already saw.
 - The core's `sync` module is transport-agnostic: platforms provide the HTTP call, the core builds requests and applies responses.
 
+### 4.1 Flows: the core drives sync and turning on sync
+`core/src/flow.rs` holds sync and both ways of turning on sync as state machines that do no I/O. A platform starts a flow, sends each request the flow names, and hands back the status and body. The flow applies the answer and names the next request until it is done. The platform adds the server URL, the `Authorization` header and the transport. It never decides what to send or how to read an answer.
+
+| Flow | Requests | Result |
+|---|---|---|
+| `SyncFlow` | `GET /v1/sync`, then one `PUT` or `DELETE /v1/items/:id` per pending edit, a second pass for the conflict copies the first pass made, and a last `GET /v1/sync` | Ids whose revision went backwards (possible rollback) |
+| `SignUpFlow` | `POST /v1/register`, then `POST /v1/login` | Header, email, session token and the new recovery key. The client's server state is reset, so every item uploads on the next round |
+| `SignInFlow` | `POST /v1/prelogin`, then `POST /v1/login` | Header, email, session token and a client for the account. The platform merges a local vault into it with `merge_local` |
+
+- The core normalizes the email (trimmed, lower case) in both sign-in flows.
+- Any status other than the expected one ends the flow with `FlowError::Server`, whose message is the server's `error` code, or `server error <status>` without one. Answers applied before the failure stay applied, so the next round does not send them again.
+- `flow::run` drives a flow over a blocking transport, for desktop and the core's tests. The extension drives flows with `drive` in `extension/src/sync.js`, and Android with `Api.drive`.
+- `core/tests/wire.rs` pins the exact requests each flow sends against an in-memory server with the backend's rules.
+
 ## 5. Sharing
 1. Owner fetches the recipient's public key, shows its fingerprint (first 16 bytes of SHA-256, hex in groups of 4) for optional out-of-band check, and pins it.
 2. Owner creates `share_key`, seals it to each member (including themself), and moves items into the share by rewrapping their `item_key` under `share_key`.
@@ -148,7 +164,7 @@ Failures are keyed by email and IP together, so failures from one address cannot
 | macOS, Windows | Tauri 2 (Rust backend, web UI) | Direct Rust dependency |
 | Browser extension | Manifest V3, TypeScript | WebAssembly (`core/wasm`, wasm-bindgen) |
 
-Every client starts with a local vault (§1.3.1) and works fully offline; sync is turned on from Settings. Local storage: the vault header (wrapped keys, salt, KDF params) plus the item cache (ciphertext), and when sync is on, the session token. The desktop app keeps the header, the sync settings and the cache in one file, `local-vault.json`, replaced atomically (temporary file, fsync, rename, folder fsync) with mode 0600 in a 0700 folder, so the header and the items it unlocks always change together (decisions.md D32). Unlock = derive keys from the password with the header, or release the account key from the OS keystore after biometrics (Android).
+Every client starts with a local vault (§1.3.1) and works fully offline; sync is turned on from Settings. Clients keep no item tables or sync logic of their own. Forms and detail views come from the core's schema (§2.1), and sync and turning on sync from the core's flows (§4.1). Logout and backup uploads are still single requests the platform sends itself. Local storage: the vault header (wrapped keys, salt, KDF params) plus the item cache (ciphertext), and when sync is on, the session token. The desktop app keeps the header, the sync settings and the cache in one file, `local-vault.json`, replaced atomically (temporary file, fsync, rename, folder fsync) with mode 0600 in a 0700 folder, so the header and the items it unlocks always change together (decisions.md D32). Unlock = derive keys from the password with the header, or release the account key from the OS keystore after biometrics (Android).
 
 ## 7. Import, export, backups
 - Import parsers (core `import` module): Bitwarden JSON (unencrypted), Chrome CSV, Firefox CSV, 1Password CSV, LastPass CSV. Each maps to Piry items; unknown columns become custom fields.

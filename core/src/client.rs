@@ -1,27 +1,15 @@
-//! The one API every platform binding wraps: an unlocked vault plus sync steps.
-//! Platforms do I/O (HTTP, disk, keystore); this type does everything else.
+//! The one API every platform binding wraps: an unlocked vault. The flows in
+//! `flow.rs` drive its conversation with the sync server.
+//! Platforms do I/O (HTTP, disk, keystore); the core does everything else.
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::account::{self, AccountBundle, Registration, Unlocked};
+use crate::account::{self, AccountBundle, Unlocked};
 use crate::crypto::{KdfParams, Key};
 use crate::item::{Item, ItemKind};
-use crate::sync::{PullReport, PushOp, RemoteItem, SyncResponse, Vault};
+use crate::sync::{RemoteItem, Vault};
 use crate::Error;
-
-/// Blocking HTTP call: `(method, path, body) -> (status, body)`.
-pub type Http<'a, E> = dyn FnMut(&str, &str, Option<&str>) -> Result<(u16, String), E> + 'a;
-
-#[derive(Debug, thiserror::Error)]
-pub enum SyncError<E> {
-    #[error("transport error")]
-    Transport(E),
-    #[error("server answered {0}")]
-    Status(u16),
-    #[error(transparent)]
-    Core(Error),
-}
 
 /// Response of `POST /v1/prelogin`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -42,31 +30,12 @@ pub struct Summary {
     pub has_totp: bool,
 }
 
-/// First login step: derive keys from the password and the server's prelogin answer.
-/// Send `auth_key` to `/v1/login`, then call [`Client::open`] with `kek` and the returned bundle.
-pub fn derive_login(password: &str, prelogin: &Prelogin) -> Result<account::PasswordKeys, Error> {
-    account::derive_password_keys_checked(password, &prelogin.salt, prelogin.kdf)
-}
-
 pub struct Client {
     keys: Unlocked,
     pub vault: Vault,
 }
 
 impl Client {
-    /// Create an account. Returns the client, the registration body, and the recovery key to show once.
-    pub fn register(email: &str, password: &str) -> Result<(Client, Registration, String), Error> {
-        let (reg, recovery, keys) = account::register(email, password, KdfParams::default())?;
-        Ok((
-            Client {
-                keys,
-                vault: Vault::default(),
-            },
-            reg,
-            recovery,
-        ))
-    }
-
     /// Unlock with the password KEK. `cache` is a previous [`Client::cache`] output, if any.
     pub fn open(kek: &Key, bundle: &AccountBundle, cache: Option<&str>) -> Result<Client, Error> {
         Self::from_keys(account::unlock(kek, bundle)?, cache)
@@ -78,33 +47,8 @@ impl Client {
         bundle: &AccountBundle,
         cache: Option<&str>,
     ) -> Result<Client, Error> {
-        let account_key = Key::from_slice(account_key)?;
-        let private_key = crate::crypto::unwrap_key(
-            &account_key,
-            &crate::crypto::unb64(&bundle.wrapped_private_key)?,
-            b"piry/v1/private-key",
-        )?;
-        let public_key = account::checked_public_key(&private_key, bundle)?;
         Self::from_keys(
-            Unlocked {
-                account_key,
-                private_key,
-                public_key,
-            },
-            cache,
-        )
-    }
-
-    /// Recovery: unlock with the recovery key and the server's `wrapped_by_recovery`.
-    pub fn open_with_recovery(
-        recovery_key: &str,
-        wrapped_by_recovery: &str,
-        bundle: &AccountBundle,
-        cache: Option<&str>,
-    ) -> Result<Client, Error> {
-        let rk = account::derive_recovery_keys(&account::parse_recovery_key(recovery_key)?);
-        Self::from_keys(
-            account::unlock_with_recovery(&rk.kek, wrapped_by_recovery, bundle)?,
+            Unlocked::open(Key::from_slice(account_key)?, bundle)?,
             cache,
         )
     }
@@ -117,13 +61,13 @@ impl Client {
         Ok(Client { keys, vault })
     }
 
+    pub(crate) fn account_key(&self) -> &Key {
+        &self.keys.account_key
+    }
+
     /// Raw account key, only for wrapping with a hardware-backed OS key. Zeroized on drop.
     pub fn account_key_for_keystore(&self) -> Zeroizing<Vec<u8>> {
         Zeroizing::new(self.keys.account_key.as_bytes().to_vec())
-    }
-
-    pub fn change_password(&self, new_password: &str) -> Result<account::PasswordChange, Error> {
-        account::change_password(&self.keys.account_key, new_password, KdfParams::default())
     }
 
     pub fn public_key(&self) -> [u8; 32] {
@@ -171,74 +115,12 @@ impl Client {
         self.vault.move_item(&self.keys, id, Some(share_id))
     }
 
-    pub fn cursor(&self) -> i64 {
-        self.vault.cursor
-    }
-
-    pub fn apply_pull(&mut self, resp: SyncResponse) -> PullReport {
-        self.vault.apply_pull(resp)
-    }
-
-    pub fn push_ops(&self) -> Vec<(String, PushOp)> {
-        self.vault.push_ops()
-    }
-
-    pub fn ack_push(&mut self, id: &str, rev: i64) {
-        self.vault.ack_push(id, rev)
-    }
-
-    pub fn resolve_conflict(
+    pub(crate) fn resolve_conflict(
         &mut self,
         id: &str,
         current: RemoteItem,
     ) -> Result<Option<String>, Error> {
         self.vault.resolve_conflict(&self.keys, id, current)
-    }
-
-    /// Full sync round over a blocking HTTP function `http(method, path, body) -> (status, body)`.
-    /// Pull, push pending edits (resolving 409s into conflict copies), push those copies, pull again.
-    /// Returns ids whose revision went backwards (possible server rollback).
-    pub fn sync<E>(&mut self, http: &mut Http<'_, E>) -> Result<Vec<String>, SyncError<E>> {
-        let pull = |c: &mut Client, http: &mut Http<'_, E>| {
-            let (status, body) = http("GET", &format!("/v1/sync?since={}", c.cursor()), None)
-                .map_err(SyncError::Transport)?;
-            if status != 200 {
-                return Err(SyncError::Status(status));
-            }
-            let resp: SyncResponse =
-                serde_json::from_str(&body).map_err(|_| SyncError::Core(Error::Format))?;
-            Ok(c.apply_pull(resp).rollback_suspected)
-        };
-        let mut warnings = pull(self, http)?;
-        for _ in 0..2 {
-            for (id, op) in self.push_ops() {
-                let method = if op.deleted { "DELETE" } else { "PUT" };
-                let body = serde_json::to_string(&op).expect("PushOp serializes");
-                let (status, resp) = http(method, &format!("/v1/items/{id}"), Some(&body))
-                    .map_err(SyncError::Transport)?;
-                match status {
-                    200 => {
-                        let v: serde_json::Value = serde_json::from_str(&resp)
-                            .map_err(|_| SyncError::Core(Error::Format))?;
-                        self.ack_push(
-                            &id,
-                            v["rev"].as_i64().ok_or(SyncError::Core(Error::Format))?,
-                        );
-                    }
-                    409 => {
-                        let v: serde_json::Value = serde_json::from_str(&resp)
-                            .map_err(|_| SyncError::Core(Error::Format))?;
-                        let current: RemoteItem = serde_json::from_value(v["current"].clone())
-                            .map_err(|_| SyncError::Core(Error::Format))?;
-                        self.resolve_conflict(&id, current)
-                            .map_err(SyncError::Core)?;
-                    }
-                    s => return Err(SyncError::Status(s)),
-                }
-            }
-        }
-        warnings.extend(pull(self, http)?);
-        Ok(warnings)
     }
 
     /// True when both clients hold the same account key (same vault or account).
@@ -265,12 +147,6 @@ impl Client {
             .filter_map(|(id, _)| local.get(&id).ok())
             .collect();
         self.add_all(&own)
-    }
-
-    /// Drop all server state (cursor, revisions, shares) and keep own items as
-    /// unsynced edits, so they upload to a new account.
-    pub fn detach_sync(&mut self) {
-        self.vault.detach();
     }
 
     /// Import an export file from another manager as new items. Returns how many were added.
@@ -452,57 +328,9 @@ mod tests {
     }
 
     #[test]
-    fn sync_driver_against_fake_http() {
-        use std::collections::BTreeMap;
-        let (_, _, keys) = account::register(
-            "a@b.c",
-            "a long enough password",
-            KdfParams { m: 64, t: 1, p: 1 },
-        )
-        .unwrap();
-        let mut c = Client {
-            keys,
-            vault: Vault::default(),
-        };
-        let id = c
-            .upsert(None, None, &Item::new(ItemKind::Note, "n"))
-            .unwrap();
-        let mut rev = 0i64;
-        let mut store: BTreeMap<String, serde_json::Value> = BTreeMap::new();
-        let mut http = |m: &str, p: &str, body: Option<&str>| -> Result<(u16, String), ()> {
-            if m == "GET" {
-                let items: Vec<_> = store.values().cloned().collect();
-                return Ok((
-                    200,
-                    serde_json::json!({"cursor": rev, "items": items, "shares": []}).to_string(),
-                ));
-            }
-            let op: serde_json::Value = serde_json::from_str(body.unwrap()).unwrap();
-            let item_id = p.rsplit('/').next().unwrap().to_string();
-            rev += 1;
-            store.insert(
-                item_id.clone(),
-                serde_json::json!({"id": item_id, "rev": rev, "deleted": false,
-                "wrapped_key": op["wrapped_key"], "ciphertext": op["ciphertext"]}),
-            );
-            Ok((200, serde_json::json!({"rev": rev}).to_string()))
-        };
-        assert!(c.sync(&mut http).unwrap().is_empty());
-        assert!(c.push_ops().is_empty());
-        assert_eq!(c.cursor(), 1);
-        assert_eq!(c.get(&id).unwrap().name, "n");
-    }
-
-    #[test]
     fn card_subtitle_counts_characters_not_bytes() {
-        let (_, _, keys) = account::register(
-            "a@b.c",
-            "a long enough password",
-            KdfParams { m: 64, t: 1, p: 1 },
-        )
-        .unwrap();
         let mut c = Client {
-            keys,
+            keys: Unlocked::generate(),
             vault: Vault::default(),
         };
         let card = |number: &str| {
@@ -527,13 +355,8 @@ mod tests {
 
     #[test]
     fn biometric_reopen_and_matching() {
-        // Fast KDF via the lower-level API; Client::register uses production params.
-        let (reg, _, keys) = account::register(
-            "a@b.c",
-            "a long enough password",
-            KdfParams { m: 64, t: 1, p: 1 },
-        )
-        .unwrap();
+        let keys = Unlocked::generate();
+        let bundle = keys.bundle(&Key::random());
         let mut c = Client {
             keys,
             vault: Vault::default(),
@@ -545,11 +368,6 @@ mod tests {
                 &Item::login("GitHub", "octo", "pw-pw-pw-pw", "https://github.com"),
             )
             .unwrap();
-        let bundle = AccountBundle {
-            wrapped_by_password: reg.wrapped_by_password,
-            public_key: reg.public_key,
-            wrapped_private_key: reg.wrapped_private_key,
-        };
         let c2 =
             Client::open_with_account_key(&c.account_key_for_keystore(), &bundle, Some(&c.cache()))
                 .unwrap();
