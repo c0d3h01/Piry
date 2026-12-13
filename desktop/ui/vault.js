@@ -126,7 +126,7 @@ function renderRail() {
     h("h2", { text: "Vault" }), catBtn(all), catBtn(fav),
     h("h2", { text: "Types" }), ...kinds.map(catBtn),
     h("div", { class: "spacer" }),
-    h("button", { type: "button", class: "btn primary new-btn", onclick: () => newItem() }, icon("plus"), "New item"),
+    h("button", { type: "button", class: "btn primary new-btn", title: `New item (${MOD}+N)`, onclick: () => newItem() }, icon("plus"), "New item"),
     h("button", { type: "button", class: "cat", onclick: () => openSettings(V.els.main, { refresh }) }, icon("gear"), h("span", { class: "cat-label", text: "Settings" })));
 }
 
@@ -650,6 +650,9 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     V.els.search.focus();
     V.els.search.select();
+  } else if (mod && key === "n") {
+    e.preventDefault();
+    newItem();
   } else if (mod && key === "c" && !selected && V.mode === "view") {
     e.preventDefault();
     const s = V.item && primarySecret(V.item);
