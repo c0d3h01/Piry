@@ -43,6 +43,8 @@ pub struct KindSpec {
 /// Settings every client starts from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Defaults {
+    /// Shortest master password the core accepts.
+    pub min_password_chars: usize,
     pub password_length: u32,
     pub password_symbols: bool,
     /// Inactivity before the vault locks.
@@ -54,6 +56,7 @@ pub struct Defaults {
 }
 
 pub const DEFAULTS: Defaults = Defaults {
+    min_password_chars: crate::account::MIN_PASSWORD_CHARS,
     password_length: 20,
     password_symbols: true,
     auto_lock_secs: 5 * 60,
@@ -290,7 +293,7 @@ mod tests {
         );
         assert_eq!(
             v["defaults"],
-            json!({"password_length": 20, "password_symbols": true,
+            json!({"min_password_chars": 12, "password_length": 20, "password_symbols": true,
                 "auto_lock_secs": 300, "auto_lock_choices_secs": [60, 300, 900, 1800, 3600],
                 "clipboard_clear_secs": 30})
         );
