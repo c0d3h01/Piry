@@ -180,6 +180,9 @@ impl Vault {
         share_id: Option<&str>,
         it: &Item,
     ) -> Result<String, Error> {
+        if id.is_some_and(|id| !item::is_valid_id(id)) {
+            return Err(Error::Format);
+        }
         let id = id.map(str::to_string).unwrap_or_else(item::new_id);
         let k = self.container_key(keys, share_id)?;
         let enc = item::encrypt_item(&k, &id, it);
@@ -248,11 +251,15 @@ impl Vault {
         Ok(())
     }
 
-    /// Apply `GET /v1/sync?since=cursor`.
+    /// Apply `GET /v1/sync?since=cursor`. Items with a malformed id are skipped: only
+    /// the core makes ids, and one would end up in a request path.
     pub fn apply_pull(&mut self, resp: SyncResponse) -> PullReport {
         let mut report = PullReport::default();
         self.shares = resp.shares.into_iter().map(|s| (s.id.clone(), s)).collect();
         for r in resp.items {
+            if !item::is_valid_id(&r.id) {
+                continue;
+            }
             if let Some(old) = self.items.get(&r.id) {
                 if r.rev < old.rev {
                     report.rollback_suspected.push(r.id.clone());
@@ -340,12 +347,19 @@ impl Vault {
     /// The server answered 409 with its current version. Accept the server's
     /// version and keep the local edit as a new item named "<name> (conflict)".
     /// A local delete that loses a conflict is dropped: the edit wins over the delete.
+    /// A `current` for another id, or older than the revision already known, changes nothing.
     pub fn resolve_conflict(
         &mut self,
         keys: &Unlocked,
         id: &str,
         current: RemoteItem,
     ) -> Result<Option<String>, Error> {
+        if !item::is_valid_id(id) || current.id != id {
+            return Err(Error::Format);
+        }
+        if self.items.get(id).is_some_and(|old| current.rev < old.rev) {
+            return Err(Error::Rollback);
+        }
         let local = self.pending.remove(id);
         let mut copy_id = None;
         if let Some(p) = local.filter(|p| !p.deleted) {
@@ -529,29 +543,97 @@ mod tests {
         assert_eq!(Vault::from_json(&json).unwrap(), v);
     }
 
-    #[test]
-    fn rollback_is_flagged_and_ignored() {
-        let mut v = Vault::default();
-        let item = |rev| RemoteItem {
-            id: "x".into(),
+    const ID: &str = "0123456789abcdef0123456789abcdef";
+
+    fn remote(id: &str, rev: i64) -> RemoteItem {
+        RemoteItem {
+            id: id.into(),
             share_id: None,
             rev,
             deleted: false,
             wrapped_key: Some("a".into()),
             ciphertext: Some("b".into()),
-        };
+        }
+    }
+
+    #[test]
+    fn malformed_item_ids_are_refused() {
+        let k = keys();
+        let note = Item::new(ItemKind::Note, "n");
+        let mut v = Vault::default();
+        for bad in [
+            "",
+            "x",
+            "../shares/s1",
+            &ID.to_uppercase(),
+            &ID[1..],
+            "0123456789abcdef0123456789abcdeg",
+        ] {
+            assert_eq!(v.upsert(&k, Some(bad), None, &note), Err(Error::Format));
+            let r = v.apply_pull(SyncResponse {
+                cursor: 1,
+                items: vec![remote(bad, 1)],
+                shares: vec![],
+            });
+            assert_eq!(r.updated, 0);
+            assert!(!v.items.contains_key(bad));
+        }
+        assert!(v.upsert(&k, Some(ID), None, &note).is_ok());
+        let r = v.apply_pull(SyncResponse {
+            cursor: 1,
+            items: vec![remote(ID, 1)],
+            shares: vec![],
+        });
+        assert_eq!(r.updated, 1);
+    }
+
+    #[test]
+    fn conflict_with_wrong_id_or_older_revision_is_refused() {
+        let k = keys();
+        let mut v = Vault::default();
         v.apply_pull(SyncResponse {
             cursor: 5,
-            items: vec![item(5)],
+            items: vec![remote(ID, 5)],
+            shares: vec![],
+        });
+        v.upsert(&k, Some(ID), None, &Item::new(ItemKind::Note, "edit"))
+            .unwrap();
+        let pending = v.pending.clone();
+
+        let other = "fedcba9876543210fedcba9876543210";
+        assert_eq!(
+            v.resolve_conflict(&k, ID, remote(other, 6)),
+            Err(Error::Format)
+        );
+        assert_eq!(
+            v.resolve_conflict(&k, "../x", remote("../x", 6)),
+            Err(Error::Format)
+        );
+        assert_eq!(
+            v.resolve_conflict(&k, ID, remote(ID, 4)),
+            Err(Error::Rollback)
+        );
+        // Nothing changed: the local edit is still pending and the known revision kept.
+        assert_eq!(v.pending, pending);
+        assert_eq!(v.items[ID].rev, 5);
+        assert!(!v.items.contains_key(other));
+    }
+
+    #[test]
+    fn rollback_is_flagged_and_ignored() {
+        let mut v = Vault::default();
+        v.apply_pull(SyncResponse {
+            cursor: 5,
+            items: vec![remote(ID, 5)],
             shares: vec![],
         });
         let r = v.apply_pull(SyncResponse {
             cursor: 5,
-            items: vec![item(3)],
+            items: vec![remote(ID, 3)],
             shares: vec![],
         });
-        assert_eq!(r.rollback_suspected, vec!["x".to_string()]);
-        assert_eq!(v.items["x"].rev, 5);
+        assert_eq!(r.rollback_suspected, vec![ID.to_string()]);
+        assert_eq!(v.items[ID].rev, 5);
     }
 
     #[test]

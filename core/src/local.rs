@@ -196,7 +196,7 @@ pub fn sync_signup(
         email: account::normalize_email(email),
         kdf: header.kdf,
         salt: header.salt.clone(),
-        auth_key: pk.auth_key.to_b64(),
+        auth_key: zeroize::Zeroizing::new(pk.auth_key.to_b64()),
         recovery_auth,
         wrapped_by_password: header.bundle.wrapped_by_password.clone(),
         wrapped_by_recovery: wrapped_by_recovery.clone(),
@@ -288,7 +288,7 @@ mod tests {
         // The server login derives the same keys from the stored salt.
         let pk =
             account::derive_password_keys(PW, &unb64(&s.registration.salt).unwrap(), FAST).unwrap();
-        assert_eq!(pk.auth_key.to_b64(), s.registration.auth_key);
+        assert_eq!(pk.auth_key.to_b64(), *s.registration.auth_key);
         // The new recovery key opens the vault; the old one no longer matches the header.
         assert!(unlock_with_recovery(&s.header, &s.recovery_key, None).is_ok());
         assert!(unlock_with_recovery(&s.header, &old_rk, None).is_err());

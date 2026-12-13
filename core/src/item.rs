@@ -166,6 +166,11 @@ pub fn new_id() -> String {
         .collect()
 }
 
+/// True for an id of the form [`new_id`] makes: 32 lowercase hex characters.
+pub fn is_valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// Encrypt with a fresh item key wrapped under `container_key` (account key or share key).
 /// The item id is bound into both AADs so the server cannot swap ciphertexts between items.
 pub fn encrypt_item(container_key: &Key, item_id: &str, item: &Item) -> EncryptedItem {
