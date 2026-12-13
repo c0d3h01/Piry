@@ -34,6 +34,8 @@ pub struct FieldSpec {
 pub struct KindSpec {
     pub kind: ItemKind,
     pub label: &'static str,
+    /// The label for a list of them, such as a filter: "Logins".
+    pub plural: &'static str,
     /// In display order. A note has none: its text is the item's `notes`.
     pub fields: &'static [FieldSpec],
 }
@@ -82,6 +84,7 @@ pub const KINDS: &[KindSpec] = &[
     KindSpec {
         kind: ItemKind::Login,
         label: "Login",
+        plural: "Logins",
         fields: &[
             text("username", "username"),
             secret("password", "password", Input::Generated),
@@ -97,11 +100,13 @@ pub const KINDS: &[KindSpec] = &[
     KindSpec {
         kind: ItemKind::Password,
         label: "Password",
+        plural: "Passwords",
         fields: &[secret("secret", "secret", Input::Generated)],
     },
     KindSpec {
         kind: ItemKind::Card,
         label: "Card",
+        plural: "Cards",
         fields: &[
             text("cardholder", "cardholder"),
             secret("number", "number", Input::Text),
@@ -114,6 +119,7 @@ pub const KINDS: &[KindSpec] = &[
     KindSpec {
         kind: ItemKind::Identity,
         label: "Identity",
+        plural: "Identities",
         fields: &[
             text("title", "title"),
             text("first_name", "first name"),
@@ -129,11 +135,13 @@ pub const KINDS: &[KindSpec] = &[
     KindSpec {
         kind: ItemKind::Note,
         label: "Secure note",
+        plural: "Secure notes",
         fields: &[],
     },
     KindSpec {
         kind: ItemKind::ApiKey,
         label: "API key",
+        plural: "API keys",
         fields: &[
             secret("key", "key", Input::Text),
             secret("secret", "secret", Input::Generated),
@@ -275,6 +283,7 @@ mod tests {
     fn json_carries_kinds_and_defaults() {
         let v = serde_json::to_value(SCHEMA).unwrap();
         assert_eq!(v["kinds"][0]["kind"], "login");
+        assert_eq!(v["kinds"][0]["plural"], "Logins");
         assert_eq!(
             v["kinds"][0]["fields"][1],
             json!({"key": "password", "label": "password", "secret": true, "input": "generated"})
