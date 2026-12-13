@@ -117,7 +117,14 @@ test("item types, their fields and the shared defaults come from the core", () =
   assert.deepEqual(schema.kinds.map((k) => k.kind), ["login", "password", "card", "identity", "note", "api_key"]);
   const apiKey = schema.kinds.find((k) => k.kind === "api_key").fields;
   assert.deepEqual(apiKey.filter((f) => f.secret).map((f) => f.key), ["key", "secret"]);
-  assert.deepEqual(schema.defaults, { password_length: 20, password_symbols: true, auto_lock_secs: 300, clipboard_clear_secs: 30 });
+  assert.deepEqual(schema.defaults, {
+    min_password_chars: 12,
+    password_length: 20,
+    password_symbols: true,
+    auto_lock_secs: 300,
+    auto_lock_choices_secs: [60, 300, 900, 1800, 3600],
+    clipboard_clear_secs: 30,
+  });
 });
 
 test("local vault first, then opt-in sync: new account and merge into existing", { timeout: 120_000 }, async () => {
