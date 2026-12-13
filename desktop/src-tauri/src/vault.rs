@@ -36,8 +36,38 @@ pub const WRONG_PASSWORD: &str = "wrong password";
 pub const DAMAGED: &str = "the vault file is damaged";
 const UNSUPPORTED: &str = "this vault was saved by a newer version of Piry";
 
-/// Inactivity before the vault locks, enforced here whatever the UI does.
+/// Inactivity before the vault locks, until the user picks another interval.
+/// Rust enforces it whatever the UI does.
 pub const AUTO_LOCK: Duration = Duration::from_secs(piry_core::schema::DEFAULTS.auto_lock_secs);
+
+/// Settings the user changes in the app. Stored in [`VAULT_FILE`] next to the
+/// header, in plain text: none of them is secret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Prefs {
+    /// Inactivity before the vault locks. One of the core's `auto_lock_choices_secs`.
+    pub auto_lock_secs: u64,
+    /// Lock as soon as the window loses focus or is minimized. The UI watches the
+    /// window and calls `lock`; the inactivity deadline still applies either way.
+    pub lock_on_blur: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs {
+            auto_lock_secs: AUTO_LOCK.as_secs(),
+            lock_on_blur: false,
+        }
+    }
+}
+
+impl Prefs {
+    fn valid(&self) -> bool {
+        piry_core::schema::DEFAULTS
+            .auto_lock_choices_secs
+            .contains(&self.auto_lock_secs)
+    }
+}
 
 #[derive(Serialize)]
 struct Stored {
@@ -45,6 +75,7 @@ struct Stored {
     /// Sync server; empty while sync is off.
     server: String,
     email: String,
+    prefs: Prefs,
     /// [`Client::cache`] output: ciphertext only. `None` until the first save.
     cache: Option<String>,
 }
@@ -58,6 +89,8 @@ struct RawStored {
     server: String,
     #[serde(default)]
     email: String,
+    #[serde(default)]
+    prefs: Prefs,
     #[serde(default)]
     cache: Option<String>,
 }
@@ -143,6 +176,8 @@ fn parse(text: &str, legacy_cache: Option<String>) -> Result<Stored, Damage> {
         header,
         server: raw.server,
         email: raw.email,
+        // An interval the app does not offer (an edited file, say) is not honoured.
+        prefs: Some(raw.prefs).filter(Prefs::valid).unwrap_or_default(),
         cache,
     })
 }
@@ -310,6 +345,23 @@ impl Vault {
         self.stored().is_ok_and(|s| !s.server.is_empty())
     }
 
+    fn prefs(&self) -> Prefs {
+        self.stored().map(|s| s.prefs).unwrap_or_default()
+    }
+
+    /// Change the user's settings. Only while unlocked, and only to an interval the
+    /// app offers. The new interval applies from now.
+    pub fn set_prefs(&mut self, prefs: Prefs) -> Res<()> {
+        self.client()?;
+        if !prefs.valid() {
+            return Err("unsupported auto-lock interval".into());
+        }
+        self.stored_mut()?.prefs = prefs;
+        self.save()?;
+        self.touch(Instant::now());
+        Ok(())
+    }
+
     pub fn status(&self) -> Value {
         let s = self.stored().ok();
         json!({
@@ -321,7 +373,8 @@ impl Vault {
             "canRecover": s.is_some_and(|s| s.header.wrapped_by_recovery.is_some()),
             "email": s.map(|s| s.email.as_str()).unwrap_or_default(),
             "server": s.map(|s| s.server.as_str()).unwrap_or_default(),
-            "autoLockSecs": AUTO_LOCK.as_secs(),
+            "kdfMib": s.map(|s| s.header.kdf.m / 1024),
+            "prefs": self.prefs(),
         })
     }
 
@@ -375,6 +428,7 @@ impl Vault {
             header,
             server: String::new(),
             email: String::new(),
+            prefs: Prefs::default(),
             cache: None,
         };
         self.start(stored, c)?;
@@ -422,7 +476,7 @@ impl Vault {
     /// User activity: push the auto-lock deadline back. Does nothing while locked.
     pub fn touch(&mut self, now: Instant) {
         if self.client.is_some() {
-            self.deadline = Some(now + AUTO_LOCK);
+            self.deadline = Some(now + Duration::from_secs(self.prefs().auto_lock_secs));
         }
     }
 
@@ -616,10 +670,11 @@ impl App {
             None => 0,
         };
         let token = store_token(&account.email, &account.token);
-        let stored = Stored {
+        let mut stored = Stored {
             header: account.header,
             server: server.trim_end_matches('/').into(),
             email: account.email,
+            prefs: Prefs::default(),
             cache: Some(c.cache()),
         };
         self.with(|v| {
@@ -629,6 +684,7 @@ impl App {
             }
             // The account key changed: replace the client rather than keep the
             // old one, and leave the vault locked if it was locked meanwhile.
+            stored.prefs = v.prefs();
             v.disk = Disk::Ready(Box::new(stored));
             if v.client.is_some() {
                 v.client = Some(c);
@@ -1092,6 +1148,57 @@ mod tests {
         v.touch(t0 + AUTO_LOCK * 3);
         v.expire(t0 + AUTO_LOCK * 3);
         assert_eq!(v.status()["unlocked"], false, "activity does not unlock");
+    }
+
+    #[test]
+    fn the_chosen_auto_lock_interval_is_kept_and_enforced() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::load(dir.path());
+        v.create(PW).unwrap();
+        let minute = Prefs {
+            auto_lock_secs: 60,
+            lock_on_blur: true,
+        };
+        v.set_prefs(minute).unwrap();
+
+        let mut v = Vault::load(dir.path());
+        assert_eq!(
+            v.status()["prefs"],
+            json!({"autoLockSecs": 60, "lockOnBlur": true})
+        );
+        v.unlock(PW).unwrap();
+        let t0 = Instant::now();
+        v.touch(t0);
+        v.expire(t0 + Duration::from_secs(59));
+        assert_eq!(v.status()["unlocked"], true);
+        v.expire(t0 + Duration::from_secs(60));
+        assert_eq!(
+            v.status()["unlocked"],
+            false,
+            "locks after the chosen minute"
+        );
+    }
+
+    #[test]
+    fn only_offered_intervals_are_accepted_or_honoured() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = Vault::load(dir.path());
+        v.create(PW).unwrap();
+        let never = Prefs {
+            auto_lock_secs: 0,
+            lock_on_blur: false,
+        };
+        assert!(v.set_prefs(never).is_err());
+        v.lock();
+        assert_eq!(v.set_prefs(Prefs::default()).unwrap_err(), "locked");
+
+        // A file edited to turn auto-lock off falls back to the default.
+        let path = dir.path().join(VAULT_FILE);
+        let mut raw: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        raw["prefs"]["autoLockSecs"] = json!(u64::MAX);
+        fs::write(&path, raw.to_string()).unwrap();
+        let v = Vault::load(dir.path());
+        assert_eq!(v.status()["prefs"]["autoLockSecs"], AUTO_LOCK.as_secs());
     }
 
     #[test]
