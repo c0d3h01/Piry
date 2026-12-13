@@ -45,6 +45,8 @@ pub struct Defaults {
     pub password_symbols: bool,
     /// Inactivity before the vault locks.
     pub auto_lock_secs: u64,
+    /// The auto-lock intervals a user can pick from, shortest first.
+    pub auto_lock_choices_secs: &'static [u64],
     /// How long a copied value stays on the clipboard.
     pub clipboard_clear_secs: u64,
 }
@@ -53,6 +55,7 @@ pub const DEFAULTS: Defaults = Defaults {
     password_length: 20,
     password_symbols: true,
     auto_lock_secs: 5 * 60,
+    auto_lock_choices_secs: &[60, 5 * 60, 15 * 60, 30 * 60, 60 * 60],
     clipboard_clear_secs: 30,
 };
 
@@ -262,6 +265,13 @@ mod tests {
     }
 
     #[test]
+    fn auto_lock_default_is_one_of_the_choices() {
+        let c = DEFAULTS.auto_lock_choices_secs;
+        assert!(c.contains(&DEFAULTS.auto_lock_secs));
+        assert!(c.windows(2).all(|w| w[0] < w[1]), "shortest first");
+    }
+
+    #[test]
     fn json_carries_kinds_and_defaults() {
         let v = serde_json::to_value(SCHEMA).unwrap();
         assert_eq!(v["kinds"][0]["kind"], "login");
@@ -272,7 +282,8 @@ mod tests {
         assert_eq!(
             v["defaults"],
             json!({"password_length": 20, "password_symbols": true,
-                "auto_lock_secs": 300, "clipboard_clear_secs": 30})
+                "auto_lock_secs": 300, "auto_lock_choices_secs": [60, 300, 900, 1800, 3600],
+                "clipboard_clear_secs": 30})
         );
     }
 }
