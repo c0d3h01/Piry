@@ -176,7 +176,7 @@ fn totp(s: State<App>, uri: String) -> Res<Value> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    Ok(json!({"code": t.code_at(now), "remaining": t.remaining(now)}))
+    Ok(json!({"code": t.code_at(now), "remaining": t.remaining(now), "period": t.period}))
 }
 
 #[tauri::command]
