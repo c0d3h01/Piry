@@ -10,6 +10,7 @@ use hkdf::Hkdf;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 use unicode_normalization::UnicodeNormalization;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -20,9 +21,18 @@ pub const ENVELOPE_V1: u8 = 0x01;
 const NONCE_LEN: usize = 24;
 const TAG_LEN: usize = 16;
 
-/// A 256-bit secret key, wiped on drop. Debug never prints the bytes.
-#[derive(Clone, Zeroize, ZeroizeOnDrop, PartialEq, Eq)]
+/// A 256-bit secret key, wiped on drop. Debug never prints the bytes, and
+/// equality runs in constant time.
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct Key([u8; 32]);
+
+impl PartialEq for Key {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ct_eq(&other.0).into()
+    }
+}
+
+impl Eq for Key {}
 
 impl Key {
     pub fn random() -> Self {
@@ -81,13 +91,19 @@ impl KdfParams {
         p: 1,
     };
 
+    /// Highest total work a client accepts, as memory in KiB times passes: 1 GiB at
+    /// t=3, 16 times the default. Stops a server or backup file from demanding
+    /// minutes of derivation (docs/decisions.md D27).
+    pub const MAX_COST: u64 = 3 * 1024 * 1024;
+
     pub fn check(&self) -> Result<(), Error> {
         let ok = self.m >= Self::MIN.m
             && self.t >= Self::MIN.t
             && self.p >= Self::MIN.p
             && self.m <= 1024 * 1024
             && self.t <= 100
-            && self.p <= 64;
+            && self.p <= 64
+            && u64::from(self.m) * u64::from(self.t) <= Self::MAX_COST;
         if ok {
             Ok(())
         } else {
@@ -365,6 +381,24 @@ mod tests {
         }
         .check()
         .is_err());
+    }
+
+    #[test]
+    fn key_equality_compares_every_byte() {
+        let mut last = [7u8; 32];
+        last[31] = 8;
+        assert_eq!(Key::from_bytes([7; 32]), Key::from_bytes([7; 32]));
+        assert_ne!(Key::from_bytes([7; 32]), Key::from_bytes(last));
+        assert_ne!(Key::random(), Key::random());
+    }
+
+    #[test]
+    fn kdf_check_caps_memory_times_passes() {
+        let gib = 1024 * 1024;
+        assert!(KdfParams { m: gib, t: 3, p: 4 }.check().is_ok());
+        for (m, t) in [(gib, 4), (gib, 100), (gib / 2, 7)] {
+            assert_eq!(KdfParams { m, t, p: 4 }.check(), Err(Error::WeakKdf));
+        }
     }
 
     #[test]
