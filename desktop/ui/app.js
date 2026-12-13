@@ -4,7 +4,6 @@
 
 const invoke = window.__TAURI__.core.invoke;
 const app = document.getElementById("app");
-const AUTO_LOCK_MS = 5 * 60 * 1000;
 const FIELDS = {
   login: ["username", "password", "uris", "totp"],
   password: ["secret"],
@@ -49,38 +48,81 @@ async function call(cmd, args) {
   try {
     return await invoke(cmd, args);
   } catch (e) {
-    toast(String(e));
+    // Rust locks the vault on its own deadline; show the lock screen when it has.
+    if (String(e) === "locked") route();
+    else toast(String(e));
     throw e;
   }
 }
 
+// True while a value Piry copied may still be on the clipboard.
+let copied = false;
+let clipTimer;
+function clearClipboard() {
+  clearTimeout(clipTimer);
+  copied = false;
+  return navigator.clipboard.writeText("").catch(() => {});
+}
+
 async function copy(label, value) {
   await navigator.clipboard.writeText(value);
+  copied = true;
   toast(`${label} copied (clears in 30 s)`);
-  setTimeout(async () => {
-    // Only clear if the clipboard still holds our value.
-    try {
-      if ((await navigator.clipboard.readText()) === value) await navigator.clipboard.writeText("");
-    } catch {}
+  clearTimeout(clipTimer);
+  clipTimer = setTimeout(async () => {
+    // Leave something the user copied since then alone, but clear the clipboard when
+    // it cannot be read: a secret left there is worse than an emptied clipboard.
+    const now = await navigator.clipboard.readText().catch(() => null);
+    if (now === null || now === value) await clearClipboard();
+    else copied = false;
   }, 30_000);
 }
 
+// On lock, drop everything the unlocked session held: the TOTP timer (its closure holds
+// the secret), the selected item, the list, and a value Piry put on the clipboard.
+function forgetSession() {
+  clearInterval(totpTimer);
+  totpTimer = undefined;
+  selected = null;
+  window.__refresh = null;
+  if (copied) clearClipboard();
+}
+
+// Rust owns the auto-lock deadline and locks even if this timer never fires. The timer
+// only brings up the lock screen on time; activity is reported to Rust every 10 s at most.
+let autoLockMs = 5 * 60 * 1000;
 let idleTimer;
+let lastTouch = 0;
 function resetIdle() {
   clearTimeout(idleTimer);
   idleTimer = setTimeout(async () => {
     await invoke("lock");
     route();
-  }, AUTO_LOCK_MS);
+  }, autoLockMs);
+  if (Date.now() - lastTouch > 10_000) {
+    lastTouch = Date.now();
+    invoke("touch").catch(() => {});
+  }
 }
-["mousemove", "keydown"].forEach((e) => window.addEventListener(e, resetIdle));
+["mousemove", "keydown", "pointerdown"].forEach((e) => window.addEventListener(e, resetIdle));
 
 async function route() {
   const s = await invoke("status");
+  autoLockMs = s.autoLockSecs * 1000;
+  if (!s.unlocked) forgetSession();
+  if (s.damaged) return damagedView(s);
   if (!s.setUp) return welcomeView();
   if (!s.unlocked) return lockedView(s);
   resetIdle();
   return vaultView(s);
+}
+
+// Piry never writes over files it cannot read, so the user decides what happens to them.
+function damagedView(s) {
+  app.replaceChildren(h("div", { class: "center" },
+    h("h2", { text: "Piry cannot open this vault" }),
+    h("p", { text: s.damaged === "unsupported" ? "It was saved by a newer version of Piry. Update Piry to open it." : "The vault file is damaged or incomplete." }),
+    h("p", { text: `Nothing in ${s.dataDir} has been changed. Restore the files from a backup, or move them elsewhere to start a new vault.` })));
 }
 
 // First run: the vault lives on this computer. Sync is optional and can be turned on later.
@@ -180,6 +222,7 @@ function syncForm(pane, { firstRun = false } = {}) {
 
 function settingsView(pane, s) {
   clearInterval(totpTimer);
+  const erasePw = h("input", { type: "password", placeholder: "Master password" });
   pane.replaceChildren(
     h("h2", { text: "Settings" }),
     h("h3", { text: "Sync" }),
@@ -189,7 +232,8 @@ function settingsView(pane, s) {
       : h("div", {}, h("p", { text: "Off. Your vault is only on this computer." }),
         h("button", { onclick: () => syncForm(pane) }, "Turn on sync…")),
     h("h3", { text: "This computer" }),
-    confirmButton("Erase vault from this computer", s.syncOn ? "Erase local copy?" : "Erase forever? No copy exists elsewhere", async () => { await invoke("erase"); route(); }),
+    h("div", { class: "row" }, erasePw,
+      confirmButton("Erase vault from this computer", s.syncOn ? "Erase local copy?" : "Erase forever? No copy exists elsewhere", async () => { await call("erase", { password: erasePw.value }); erasePw.value = ""; route(); })),
   );
 }
 
@@ -252,7 +296,12 @@ async function showItem(pane, id) {
     if (k === "totp" && v) {
       const row = h("div", { class: "row" });
       const tick = async () => {
-        const c = await invoke("totp", { uri: v }).catch(() => null);
+        let c = null;
+        try {
+          c = await invoke("totp", { uri: v });
+        } catch (e) {
+          if (String(e) === "locked") return route();
+        }
         row.replaceChildren(...(c ? valueRow(`code (${c.remaining}s)`, c.code, false).childNodes : [h("span", { class: "err", text: "invalid TOTP secret" })]));
       };
       tick();
@@ -321,6 +370,7 @@ function transferView(pane, refresh, syncOn) {
   const backupPw = h("input", { type: "password", placeholder: "Backup password (12+ characters)" });
   const restoreFile = h("input", { type: "file", accept: ".json" });
   const restorePw = h("input", { type: "password", placeholder: "Backup password" });
+  const masterPw = h("input", { type: "password", placeholder: "Master password" });
   const read = async (input) => {
     if (!input.files[0]) throw new Error(toast("Choose a file first"));
     return input.files[0].text();
@@ -341,7 +391,12 @@ function transferView(pane, refresh, syncOn) {
     h("div", { class: "row" }, h("button", { onclick: async () => after(await call("restore_backup", { data: await read(restoreFile), password: restorePw.value }), "Restored") }, "Restore")),
     h("h2", { text: "Plaintext export" }),
     h("p", { text: "Bitwarden-compatible JSON with every password readable. Only for moving to another manager." }),
-    confirmButton("Export plaintext to Downloads", "Unencrypted. Sure?", async () => toast(`Saved ${await call("export_to_downloads", { kind: "bitwarden" })}`)),
+    h("div", { class: "row" }, masterPw,
+      confirmButton("Export plaintext to Downloads", "Unencrypted. Sure?", async () => {
+        const path = await call("export_to_downloads", { kind: "bitwarden", password: masterPw.value });
+        masterPw.value = "";
+        toast(`Saved ${path}`);
+      })),
   );
 }
 

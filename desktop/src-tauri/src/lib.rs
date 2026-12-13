@@ -1,96 +1,93 @@
 //! Tauri commands. The webview never sees keys, tokens or the network: it calls these
 //! commands, and plaintext only crosses for the item being viewed or edited.
+//!
+//! Every command goes through [`App`], which locks the vault first if the auto-lock
+//! deadline has passed. Commands that may wait (Argon2id, the network, or a change
+//! queued behind a sync) are `async` so they run off the main thread.
 
 mod vault;
 
-use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use piry_core::item::Item;
 use serde_json::{json, Value};
 use tauri::{Manager, State};
-use vault::{Res, Vault};
-
-struct AppState(Mutex<Vault>);
-
-fn with<T>(s: &State<AppState>, f: impl FnOnce(&mut Vault) -> Res<T>) -> Res<T> {
-    let mut v = s.0.lock().unwrap_or_else(|e| e.into_inner());
-    f(&mut v)
-}
+use vault::{App, Res};
 
 #[tauri::command]
-fn status(s: State<AppState>) -> Value {
-    s.0.lock().unwrap_or_else(|e| e.into_inner()).status()
+fn status(s: State<App>) -> Value {
+    s.with(|v| v.status())
 }
 
-// Argon2id and network calls block, so these run off the main thread.
-#[tauri::command(async)]
-fn create(s: State<AppState>, password: String) -> Res<String> {
-    with(&s, |v| v.create(&password))
-}
-
-#[tauri::command(async)]
-fn unlock(s: State<AppState>, password: String) -> Res<()> {
-    with(&s, |v| v.unlock(&password))
+/// User activity in the window: pushes the auto-lock deadline back.
+#[tauri::command]
+fn touch(s: State<App>) {
+    s.with(|v| v.touch(Instant::now()))
 }
 
 #[tauri::command(async)]
-fn recover(s: State<AppState>, recovery_key: String, new_password: String) -> Res<()> {
-    with(&s, |v| v.recover(&recovery_key, &new_password))
+fn create(s: State<App>, password: String) -> Res<String> {
+    s.write(|v| v.create(&password))
 }
 
 #[tauri::command(async)]
-fn enable_sync_new(
-    s: State<AppState>,
-    server: String,
-    email: String,
-    password: String,
-) -> Res<String> {
-    with(&s, |v| v.enable_sync_new(&server, &email, &password))
+fn unlock(s: State<App>, password: String) -> Res<()> {
+    s.with(|v| v.unlock(&password))
+}
+
+#[tauri::command(async)]
+fn recover(s: State<App>, recovery_key: String, new_password: String) -> Res<()> {
+    s.write(|v| v.recover(&recovery_key, &new_password))
+}
+
+#[tauri::command(async)]
+fn enable_sync_new(s: State<App>, server: String, email: String, password: String) -> Res<String> {
+    s.enable_sync_new(&server, &email, &password)
 }
 
 #[tauri::command(async)]
 fn enable_sync_existing(
-    s: State<AppState>,
+    s: State<App>,
     server: String,
     email: String,
     password: String,
 ) -> Res<usize> {
-    with(&s, |v| v.enable_sync_existing(&server, &email, &password))
+    s.enable_sync_existing(&server, &email, &password)
 }
 
 #[tauri::command(async)]
-fn disable_sync(s: State<AppState>) -> Res<()> {
-    with(&s, |v| v.disable_sync())
+fn disable_sync(s: State<App>) -> Res<()> {
+    s.disable_sync()
 }
 
 #[tauri::command]
-fn lock(s: State<AppState>) {
-    s.0.lock().unwrap_or_else(|e| e.into_inner()).lock()
+fn lock(s: State<App>) {
+    s.with(|v| v.lock())
 }
 
 #[tauri::command(async)]
-fn erase(s: State<AppState>) {
-    s.0.lock().unwrap_or_else(|e| e.into_inner()).erase()
+fn erase(s: State<App>, password: String) -> Res<()> {
+    s.erase(&password)
 }
 
 #[tauri::command(async)]
-fn sync(s: State<AppState>) -> Res<Vec<String>> {
-    with(&s, |v| v.sync())
+fn sync(s: State<App>) -> Res<Vec<String>> {
+    s.sync()
 }
 
 #[tauri::command]
-fn list(s: State<AppState>) -> Res<Value> {
-    with(&s, |v| Ok(json!(v.client()?.summaries().0)))
+fn list(s: State<App>) -> Res<Value> {
+    s.with(|v| Ok(json!(v.client()?.summaries().0)))
 }
 
 #[tauri::command]
-fn get(s: State<AppState>, id: String) -> Res<Item> {
-    with(&s, |v| v.client()?.get(&id).map_err(|e| e.to_string()))
+fn get(s: State<App>, id: String) -> Res<Item> {
+    s.with(|v| v.client()?.get(&id).map_err(|e| e.to_string()))
 }
 
-#[tauri::command]
-fn save(s: State<AppState>, id: Option<String>, item: Item) -> Res<String> {
-    with(&s, |v| {
+#[tauri::command(async)]
+fn save(s: State<App>, id: Option<String>, item: Item) -> Res<String> {
+    s.write(|v| {
         let id = v
             .client()?
             .upsert(id.as_deref(), None, &item)
@@ -100,17 +97,17 @@ fn save(s: State<AppState>, id: Option<String>, item: Item) -> Res<String> {
     })
 }
 
-#[tauri::command]
-fn delete(s: State<AppState>, id: String) -> Res<()> {
-    with(&s, |v| {
+#[tauri::command(async)]
+fn delete(s: State<App>, id: String) -> Res<()> {
+    s.write(|v| {
         v.client()?.delete(&id).map_err(|e| e.to_string())?;
         v.save()
     })
 }
 
 #[tauri::command(async)]
-fn import_items(s: State<AppState>, format: String, data: String) -> Res<usize> {
-    with(&s, |v| {
+fn import_items(s: State<App>, format: String, data: String) -> Res<usize> {
+    s.write(|v| {
         let n = v
             .client()?
             .import(&format, &data)
@@ -121,8 +118,8 @@ fn import_items(s: State<AppState>, format: String, data: String) -> Res<usize> 
 }
 
 #[tauri::command(async)]
-fn restore_backup(s: State<AppState>, data: String, password: String) -> Res<usize> {
-    with(&s, |v| {
+fn restore_backup(s: State<App>, data: String, password: String) -> Res<usize> {
+    s.write(|v| {
         let n = v
             .client()?
             .restore_backup(&data, &password)
@@ -133,50 +130,30 @@ fn restore_backup(s: State<AppState>, data: String, password: String) -> Res<usi
 }
 
 /// Write an export to the Downloads folder (no fs plugin is exposed to the webview).
-/// `kind` picks the content: "backup" (encrypted, needs `password`) or "bitwarden" (plaintext).
+/// `kind` picks the content: "backup" is encrypted with `password`, the backup
+/// password; "bitwarden" is plaintext and `password` must be the master password.
 #[tauri::command(async)]
 fn export_to_downloads(
     app: tauri::AppHandle,
-    s: State<AppState>,
+    s: State<App>,
     kind: String,
-    password: Option<String>,
+    password: String,
 ) -> Res<String> {
-    let (name, data) = with(&s, |v| {
-        let c = v.client()?;
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        match kind.as_str() {
-            "backup" => Ok((
-                format!("piry-backup-{secs}.json"),
-                c.create_backup(password.as_deref().unwrap_or(""))
-                    .map_err(|e| e.to_string())?,
-            )),
-            "bitwarden" => Ok((
-                format!("piry-export-PLAINTEXT-{secs}.json"),
-                c.export_bitwarden(),
-            )),
-            _ => Err("unknown export kind".to_string()),
-        }
-    })?;
     let dir = app
         .path()
         .download_dir()
         .map_err(|_| "no Downloads folder".to_string())?;
-    let path = dir.join(name);
-    std::fs::write(&path, data).map_err(|_| "cannot write file".to_string())?;
-    Ok(path.display().to_string())
+    Ok(s.export(&kind, &password, &dir)?.display().to_string())
 }
 
-/// Encrypt a backup and store it in R2 through the API.
 #[tauri::command(async)]
-fn upload_backup(s: State<AppState>, password: String) -> Res<String> {
-    with(&s, |v| v.upload_backup(&password))
+fn upload_backup(s: State<App>, password: String) -> Res<String> {
+    s.upload_backup(&password)
 }
 
 #[tauri::command]
-fn totp(uri: String) -> Res<Value> {
+fn totp(s: State<App>, uri: String) -> Res<Value> {
+    s.with(|v| v.client().map(|_| ()))?;
     let t = piry_core::totp::Totp::parse(&uri).map_err(|e| e.to_string())?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -186,7 +163,8 @@ fn totp(uri: String) -> Res<Value> {
 }
 
 #[tauri::command]
-fn generate(length: usize, symbols: bool) -> String {
+fn generate(s: State<App>, length: usize, symbols: bool) -> String {
+    s.expire();
     piry_core::generator::generate_password(length, symbols)
 }
 
@@ -195,11 +173,19 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            app.manage(AppState(Mutex::new(Vault::load(&dir))));
+            app.manage(App::load(&dir));
+            // Lock on time even when no command arrives, for example while the
+            // webview's timers are paused.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(5));
+                handle.state::<App>().expire();
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             status,
+            touch,
             create,
             unlock,
             recover,
