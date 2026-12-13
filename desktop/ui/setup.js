@@ -1,7 +1,7 @@
 // Screens shown without an open vault: first run, the recovery key, unlock, password
 // reset with the recovery key, and a vault file Piry cannot read.
 import { h, icon, call, route, busy, field, secretInput, strengthMeter, toast, button, nextId } from "./lib.js";
-import { strip, status, schema, copy, holdBlurLock, refreshStatus } from "./session.js";
+import { strip, status, schema, copy, holdBlurLock, holdOpen, refreshStatus } from "./session.js";
 
 const app = () => document.getElementById("app");
 const show = (...children) => app().replaceChildren(...children);
@@ -151,6 +151,7 @@ export function recoveryKey(key, { sync = false } = {}) {
         form)),
     printSheet));
   heading.focus();
+  holdOpen(() => heading.isConnected);
 }
 
 /** Locked: unlock with the master password, or reset it with the recovery key. */

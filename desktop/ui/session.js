@@ -72,6 +72,20 @@ function activity() {
   invoke("touch").catch(() => {});
 }
 
+/**
+ * Keep the vault open while `showing()` holds and the window has focus. The recovery key
+ * screen uses it: auto-lock there would discard a key that is never shown again.
+ * Lock on blur and Lock now still apply.
+ */
+export function holdOpen(showing) {
+  const id = setInterval(() => {
+    if (!showing()) return clearInterval(id);
+    if (!S.on || !document.hasFocus()) return;
+    S.lastTouch = Date.now();
+    invoke("touch").catch(() => {});
+  }, 5_000);
+}
+
 function left() {
   if (S.on && S.lockOnBlur && !S.holdBlur) lockNow();
 }
