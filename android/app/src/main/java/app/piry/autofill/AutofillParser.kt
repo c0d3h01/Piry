@@ -1,6 +1,7 @@
 package app.piry.autofill
 
 import android.app.assist.AssistStructure
+import android.content.pm.PackageManager
 import android.text.InputType
 import android.view.View
 import android.view.autofill.AutofillId
@@ -29,20 +30,33 @@ object FieldClassifier {
     }
 }
 
-data class ParsedForm(val username: AutofillId?, val password: AutofillId?, val webDomain: String?, val packageName: String) {
-    val ids: Array<AutofillId> get() = listOfNotNull(username, password).toTypedArray()
+/** Pure so it can be unit tested on the JVM. */
+object FillTarget {
+    /**
+     * The URI saved logins must match, or null when nothing should be filled. A web page counts
+     * only in a trusted browser; any other app is matched by its package. The page's own scheme
+     * is kept, so an https login is never offered on http. A domain reported without a scheme
+     * is http, as Android itself reads it.
+     */
+    fun of(packageName: String, webDomain: String?, webScheme: String?, trustedBrowser: Boolean): String? {
+        if (webDomain.isNullOrBlank() || !trustedBrowser) return "androidapp://$packageName"
+        val scheme = webScheme?.lowercase() ?: "http"
+        return if (scheme == "http" || scheme == "https") "$scheme://$webDomain" else null
+    }
+}
 
-    /** What to match saved URIs against: the web page for browsers, the app package otherwise. */
-    val target: String get() = webDomain?.let { "https://$it" } ?: "androidapp://$packageName"
+data class ParsedForm(val username: AutofillId?, val password: AutofillId?, val packageName: String, val target: String) {
+    val ids: Array<AutofillId> get() = listOfNotNull(username, password).toTypedArray()
 }
 
 object AutofillParser {
-    fun parse(structure: AssistStructure): ParsedForm? {
+    /** Null when the screen has no login fields or nothing may be filled there. */
+    fun parse(structure: AssistStructure, pm: PackageManager): ParsedForm? {
         var user: AutofillId? = null
         var pass: AutofillId? = null
-        var domain: String? = null
+        var page: AssistStructure.ViewNode? = null
         fun walk(n: AssistStructure.ViewNode) {
-            n.webDomain?.takeIf { it.isNotBlank() }?.let { if (domain == null) domain = it }
+            if (page == null && !n.webDomain.isNullOrBlank()) page = n
             if (n.autofillType == View.AUTOFILL_TYPE_TEXT && n.autofillId != null) {
                 when (FieldClassifier.classify(n.autofillHints?.toList() ?: emptyList(), n.inputType, n.idEntry, n.hint)) {
                     FieldKind.PASSWORD -> if (pass == null) pass = n.autofillId
@@ -54,6 +68,9 @@ object AutofillParser {
         }
         for (i in 0 until structure.windowNodeCount) walk(structure.getWindowNodeAt(i).rootViewNode)
         if (user == null && pass == null) return null
-        return ParsedForm(user, pass, domain, structure.activityComponent.packageName)
+        val pkg = structure.activityComponent.packageName
+        val trusted = page != null && TrustedBrowsers.isTrusted(pm, pkg)
+        val target = FillTarget.of(pkg, page?.webDomain, page?.webScheme, trusted) ?: return null
+        return ParsedForm(user, pass, pkg, target)
     }
 }

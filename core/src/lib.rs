@@ -36,4 +36,6 @@ pub enum Error {
     WeakPassword,
     #[error("unknown item")]
     NotFound,
+    #[error("server sent an older revision than it sent before")]
+    Rollback,
 }
