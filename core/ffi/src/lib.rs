@@ -271,6 +271,24 @@ impl PiryClient {
         // (all mutations are single map inserts), so recover from poisoning.
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
+    /// Locks `self` and `other`, always the lower address first, so two calls that
+    /// take the same pair in opposite roles cannot deadlock. `None` when both are
+    /// the same client, which cannot be locked twice.
+    fn lock_pair<'a>(
+        &'a self,
+        other: &'a PiryClient,
+    ) -> Option<(MutexGuard<'a, Client>, MutexGuard<'a, Client>)> {
+        if std::ptr::eq(self, other) {
+            return None;
+        }
+        Some(if std::ptr::from_ref(self) < std::ptr::from_ref(other) {
+            let mine = self.lock();
+            (mine, other.lock())
+        } else {
+            let theirs = other.lock();
+            (self.lock(), theirs)
+        })
+    }
 }
 
 #[uniffi::export]
@@ -408,11 +426,10 @@ impl PiryClient {
     /// After signing in to a sync account: bring a local vault's items into this client.
     /// Returns how many items were copied (0 when it is the same account).
     pub fn merge_local(&self, local: Arc<PiryClient>) -> Result<u32, PiryError> {
-        if std::ptr::eq(self, local.as_ref()) {
+        let Some((mut this, local)) = self.lock_pair(&local) else {
             return Ok(0);
-        }
-        let other = local.lock();
-        Ok(self.lock().merge_local(&other)? as u32)
+        };
+        Ok(this.merge_local(&local)? as u32)
     }
 
     /// Forget server state and mark every own item for upload (after a new sync signup).
@@ -422,7 +439,8 @@ impl PiryClient {
 
     /// True when `other` holds the same account key.
     pub fn same_account(&self, other: Arc<PiryClient>) -> bool {
-        std::ptr::eq(self, other.as_ref()) || self.lock().same_account(&other.lock())
+        self.lock_pair(&other)
+            .is_none_or(|(this, other)| this.same_account(&other))
     }
 
     /// New header with the account key rewrapped under `new_password` (local-only vaults).
@@ -470,6 +488,40 @@ mod tests {
         assert!(s.registration_json.contains("\"a@b.c\""));
         c2.detach_sync();
         assert_eq!(c2.push_ops().len(), 1);
+    }
+
+    #[test]
+    fn two_client_calls_in_opposite_roles_do_not_deadlock() {
+        let a = create_local_vault("a long enough password".into())
+            .unwrap()
+            .client;
+        let b = create_local_vault("another long password".into())
+            .unwrap()
+            .client;
+        assert_eq!(a.merge_local(a.clone()).unwrap(), 0);
+        assert!(a.same_account(a.clone()));
+        assert!(!a.same_account(b.clone()));
+
+        // merge_local and same_account on the same pair, from two threads at once.
+        let (done, finished) = std::sync::mpsc::channel();
+        for merge in [true, false] {
+            let (a, b, done) = (a.clone(), b.clone(), done.clone());
+            std::thread::spawn(move || {
+                for _ in 0..20_000 {
+                    if merge {
+                        a.merge_local(b.clone()).unwrap();
+                    } else {
+                        a.same_account(b.clone());
+                    }
+                }
+                done.send(()).unwrap();
+            });
+        }
+        for _ in 0..2 {
+            finished
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("deadlock");
+        }
     }
 
     #[test]

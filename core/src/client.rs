@@ -340,7 +340,7 @@ fn summarize(share_id: Option<String>, id: String, it: &Item) -> Summary {
             .as_ref()
             .map(|c| {
                 let n = &c.number;
-                let last4 = if n.len() >= 4 { &n[n.len() - 4..] } else { "" };
+                let last4 = n.char_indices().rev().nth(3).map_or("", |(i, _)| &n[i..]);
                 format!("{} •••• {last4}", c.brand).trim().to_string()
             })
             .unwrap_or_default(),
@@ -491,6 +491,38 @@ mod tests {
         assert!(c.push_ops().is_empty());
         assert_eq!(c.cursor(), 1);
         assert_eq!(c.get(&id).unwrap().name, "n");
+    }
+
+    #[test]
+    fn card_subtitle_counts_characters_not_bytes() {
+        let (_, _, keys) = account::register(
+            "a@b.c",
+            "a long enough password",
+            KdfParams { m: 64, t: 1, p: 1 },
+        )
+        .unwrap();
+        let mut c = Client {
+            keys,
+            vault: Vault::default(),
+        };
+        let card = |number: &str| {
+            let mut it = Item::new(ItemKind::Card, number);
+            it.card = Some(crate::item::Card {
+                brand: "Visa".into(),
+                number: number.into(),
+                ..Default::default()
+            });
+            it
+        };
+        for (number, subtitle) in [
+            ("a€bcd", "Visa •••• €bcd"),
+            ("4111111111111111", "Visa •••• 1111"),
+            ("12", "Visa ••••"),
+        ] {
+            c.upsert(None, None, &card(number)).unwrap();
+            let s = c.summaries().0.into_iter().find(|s| s.name == number);
+            assert_eq!(s.unwrap().subtitle, subtitle);
+        }
     }
 
     #[test]

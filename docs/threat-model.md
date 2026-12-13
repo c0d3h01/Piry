@@ -49,9 +49,14 @@
 ### A7. Supply chain
 - Only audited or widely reviewed crypto crates (RustCrypto `argon2`, `chacha20poly1305`, `crypto_box`, `hkdf`, `sha2`, `hmac`). Lockfiles committed; CI uses `--locked` / `npm ci`.
 
+### A8. Malicious app on the device (Android autofill)
+- An app can report any web domain to the autofill service. Piry trusts the reported domain only from pinned browsers whose signing certificate Android confirms (decisions.md D28). Every other app is matched by its package name (`androidapp://<package>`).
+- The page's own scheme is kept, so an `https` login is not offered on an `http` page.
+- A fill request does not count as activity, so an app that keeps asking cannot hold the vault open past auto-lock.
+
 ## Non-goals (v1)
 - Hiding metadata (who shares with whom, item counts, timing).
-- Forward secrecy for shares after a member leaves without key rotation. Removing a member triggers rotation of that share key by the remaining owner client (see design.md).
+- Forward secrecy for shares after a member leaves without key rotation. Removing a member, or a member leaving, triggers rotation of that share key by the owner client (see design.md).
 - Server-side account recovery. Losing both the master password and the recovery key loses the vault, by design.
 
 ## Rules that follow from this model

@@ -18,13 +18,14 @@ pub(crate) const AAD_PRIVATE_KEY: &[u8] = b"piry/v1/private-key";
 
 /// What the server needs to create an account. All fields are base64; none is secret
 /// to the server except `auth_key`/`recovery_auth`, which it stores only as SHA-256.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+/// Those two are wiped on drop, and Debug prints only the KDF params.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Registration {
     pub email: String,
     pub kdf: KdfParams,
     pub salt: String,
-    pub auth_key: String,
-    pub recovery_auth: String,
+    pub auth_key: Zeroizing<String>,
+    pub recovery_auth: Zeroizing<String>,
     pub wrapped_by_password: String,
     pub wrapped_by_recovery: String,
     pub public_key: String,
@@ -54,13 +55,30 @@ pub struct PasswordKeys {
     pub kek: Key,
 }
 
-/// New password material to send to `POST /v1/password`.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+/// New password material to send to `POST /v1/password`. `auth_key` is wiped on
+/// drop, and Debug prints only the KDF params.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PasswordChange {
     pub kdf: KdfParams,
     pub salt: String,
-    pub auth_key: String,
+    pub auth_key: Zeroizing<String>,
     pub wrapped_by_password: String,
+}
+
+impl std::fmt::Debug for Registration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Registration")
+            .field("kdf", &self.kdf)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for PasswordChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PasswordChange")
+            .field("kdf", &self.kdf)
+            .finish_non_exhaustive()
+    }
 }
 
 pub fn normalize_email(email: &str) -> String {
@@ -140,12 +158,12 @@ pub fn derive_recovery_keys(recovery_key: &Key) -> RecoveryKeys {
 /// A fresh recovery key for an existing account key: `(shown_once, recovery_auth_b64,
 /// wrapped_by_recovery_b64)`. Used when a local vault turns on sync, so the
 /// server-side recovery credential is never derived from a key that sat in a local file.
-pub fn new_recovery(account_key: &Key) -> (String, String, String) {
+pub fn new_recovery(account_key: &Key) -> (String, Zeroizing<String>, String) {
     let recovery_key = Key::random();
     let rk = derive_recovery_keys(&recovery_key);
     (
         format_recovery_key(&recovery_key),
-        rk.auth.to_b64(),
+        Zeroizing::new(rk.auth.to_b64()),
         b64(&crypto::wrap_key(&rk.kek, account_key, AAD_ACCOUNT_KEY)),
     )
 }
@@ -169,8 +187,8 @@ pub fn register(
         email: normalize_email(email),
         kdf,
         salt: b64(&salt),
-        auth_key: pk.auth_key.to_b64(),
-        recovery_auth: rk.auth.to_b64(),
+        auth_key: Zeroizing::new(pk.auth_key.to_b64()),
+        recovery_auth: Zeroizing::new(rk.auth.to_b64()),
         wrapped_by_password: b64(&crypto::wrap_key(&pk.kek, &account_key, AAD_ACCOUNT_KEY)),
         wrapped_by_recovery: b64(&crypto::wrap_key(&rk.kek, &account_key, AAD_ACCOUNT_KEY)),
         public_key: b64(&pair.public),
@@ -243,7 +261,7 @@ pub fn change_password(
     Ok(PasswordChange {
         kdf,
         salt: b64(&salt),
-        auth_key: pk.auth_key.to_b64(),
+        auth_key: Zeroizing::new(pk.auth_key.to_b64()),
         wrapped_by_password: b64(&crypto::wrap_key(&pk.kek, account_key, AAD_ACCOUNT_KEY)),
     })
 }
@@ -285,7 +303,7 @@ mod tests {
         assert!(matches!(pk, Err(Error::WeakKdf)));
         let pk = derive_password_keys("a long enough password", &unb64(&reg.salt).unwrap(), FAST)
             .unwrap();
-        assert_eq!(pk.auth_key.to_b64(), reg.auth_key);
+        assert_eq!(pk.auth_key.to_b64(), *reg.auth_key);
         let u2 = unlock(&pk.kek, &bundle(&reg)).unwrap();
         assert_eq!(u2.account_key, u.account_key);
         assert_eq!(u2.private_key, u.private_key);
@@ -309,7 +327,7 @@ mod tests {
         // User types it lowercase with spaces.
         let typed = rk_str.replace('-', " ").to_lowercase();
         let rk = derive_recovery_keys(&parse_recovery_key(&typed).unwrap());
-        assert_eq!(rk.auth.to_b64(), reg.recovery_auth);
+        assert_eq!(rk.auth.to_b64(), *reg.recovery_auth);
         let u2 = unlock_with_recovery(&rk.kek, &reg.wrapped_by_recovery, &bundle(&reg)).unwrap();
         assert_eq!(u2.account_key, u.account_key);
 
@@ -319,6 +337,16 @@ mod tests {
         let mut b = bundle(&reg);
         b.wrapped_by_password = change.wrapped_by_password;
         assert_eq!(unlock(&pk.kek, &b).unwrap().account_key, u.account_key);
+    }
+
+    #[test]
+    fn debug_output_hides_server_credentials() {
+        let (reg, _, u) = register("a@b.c", "a long enough password", FAST).unwrap();
+        let change = change_password(&u.account_key, "a brand new password", FAST).unwrap();
+        let shown = format!("{reg:?} {change:?}");
+        for secret in [&reg.auth_key, &reg.recovery_auth, &change.auth_key] {
+            assert!(!shown.contains(secret.as_str()));
+        }
     }
 
     #[test]
