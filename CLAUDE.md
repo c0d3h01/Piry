@@ -21,6 +21,7 @@ A zero-knowledge secrets manager: logins (with TOTP), passphrases, cards, identi
 | `android/` | Kotlin + Jetpack Compose app, autofill service, `app.piry` |
 | `desktop/` | Tauri 2 app (`src-tauri/` is `piry-desktop`, links `piry-core` directly; `ui/` is plain HTML/JS) |
 | `extension/` | Manifest V3 extension, core runs as wasm in the service worker |
+| `design/` | `tokens.json` (colour, type, spacing, motion) and the generator that writes each client's theme file |
 | `docs/` | Design, threat model, decisions, blockers, security review |
 | `.github/workflows/` | `ci.yml` (every push/PR), `release.yml` (manual or `v*` tag) |
 
@@ -31,13 +32,14 @@ The Cargo workspace members are `core`, `core/ffi`, `core/wasm` and `desktop/src
 The root `Makefile` is the entry point; CI runs the same targets. Run `make check` before every push.
 
 ```sh
-make check          # lint + test: Rust fmt, clippy -D warnings, cargo test; backend tsc + vitest
+make check          # lint + test: Rust fmt, clippy -D warnings, cargo test; backend tsc + vitest; design tokens up to date
 make core-lint      # cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings
 make core-test      # cargo test --workspace --locked
 make backend-lint   # cd backend && npm run lint   (tsc --noEmit)
 make backend-test   # cd backend && npm test       (vitest in workerd via @cloudflare/vitest-plugin)
 make extension      # build wasm + bundle, node --check, node --test end-to-end against wrangler dev
 make android        # ./gradlew assembleDebug testDebugUnitTest lintDebug
+make tokens         # regenerate client theme files from design/tokens.json (tokens-check runs in lint)
 ```
 
 Narrower runs:

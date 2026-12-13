@@ -142,3 +142,31 @@ Each platform had its own sync loop (desktop through `Client::sync`, the extensi
 - Errors read the same everywhere: the server's `error` code, or `server error <status>`. Desktop sync used to say "server answered <status>", and the extension "sync failed: <status>" or "push failed: <status>". Android still shows the code, or "Server error <status>".
 - Desktop still syncs on a copy of the client (D33). A flow would let it apply each answer under the state lock instead. That changes how edits made during a sync interleave, so it is left for its own change.
 - Reverse: restore `Client::sync` and the removed wasm and UniFFI sync bindings from before this change, and call them from each platform again.
+
+## D37. One design token file, generated per client, in the tactical console style
+The redesign follows direction A from the UI prototypes: a dark console with an amber accent, a status strip, monospace for data, and system font stacks only, since the CSP allows no external fonts. Each client used to carry its own colours and spacing.
+- `design/tokens.json` holds colour, type, spacing, radius, size and motion. `design/tokens.mjs` writes `desktop/ui/tokens.css`. Run `make tokens` after editing the JSON.
+- `make tokens-check` runs in `make lint` and in CI. It fails when a generated file differs from what the JSON produces, or when a text and background pair listed under `contrast` falls below its WCAG AA minimum.
+- The extension and Android get their own emitters (CSS, Kotlin Compose theme) when their redesigns land (PR8b, PR8c). Until then they keep their own styles.
+- Reverse: delete `design/`, the two make targets and the CI step, and edit `tokens.css` by hand.
+
+## D38. Master password strength comes from zxcvbn in the core
+The desktop only checked a minimum length, so `password1234` passed.
+- `core/src/strength.rs` wraps the `zxcvbn` crate (3.1, maintained, no network, default features off). It returns a 0 to 4 score, a warning and suggestions. Acceptable means a score of 3 or more and at least `MIN_PASSWORD_CHARS` characters. Only the first 100 characters are scored, which bounds the time.
+- The desktop shows it as a meter and enables Create and Reset only for an acceptable password. The core does not refuse a weak password in `create` or `recover`, so other clients, imports and tests are unchanged.
+- zxcvbn copies the password into strings it does not zeroize. They live in the same process that already holds the password, for the length of one estimate.
+- Reverse: remove the `strength` command and the meter, and drop the crate.
+
+## D39. The auto-lock interval is a preference stored with the local vault
+Auto-lock was fixed at 5 minutes.
+- `Prefs { autoLockSecs, lockOnBlur }` is saved in `local-vault.json` next to the header. The choices are the core's `auto_lock_choices_secs` (1, 5, 15, 30 and 60 minutes). `set_prefs` needs an unlocked vault and refuses any other value. A stored value off the list reads as the default, so a hand-edited file cannot disable auto-lock or break the vault.
+- The Rust deadline (D33) uses the stored interval. Signing in to an existing account keeps the local preferences.
+- Preferences are not encrypted. Anyone who can write the file can set the interval to one hour, but they could also replace the app.
+- Reverse: drop `prefs` from the stored file and use the core default again.
+
+## D40. Lock on blur runs in the page and is off by default
+"Lock when the window loses focus or is minimized" locks on the window's `blur` and on the page becoming hidden.
+- It lives in the page because only the page knows when it opened a file chooser or the print dialog, which also take the focus. The page holds the blur lock while one of them is open.
+- It is off by default. Copying a password and switching to the browser to paste it would lock the vault every time.
+- If the page stops running, the blur lock does not fire. The Rust deadline still does.
+- Reverse: remove the listeners in `session.js` and the `lockOnBlur` field, or move the check to Tauri's `WindowEvent::Focused` in Rust.
