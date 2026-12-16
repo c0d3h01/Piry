@@ -33,11 +33,11 @@
 ### A3. Stolen or lost device (locked)
 - Local cache is the same ciphertext the server holds. Unlock needs the master password or biometrics.
 - Biometric unlock stores the account key wrapped by a hardware-backed OS key (Android Keystore with `setUserAuthenticationRequired`, macOS Keychain with biometry access control, Windows Hello / DPAPI). Strength equals the OS's.
-- Auto-lock after inactivity (default 5 min) and on screen lock clears keys from memory. On desktop the deadline is enforced in Rust, so it holds even if the UI's timers stop (decisions.md D33). In the extension the service worker enforces it with an alarm and also locks when the screen locks (D41). The user can choose 1 minute to 1 hour, and can have the desktop lock when its window loses focus (D39, D40).
+- Auto-lock after inactivity (default 5 min) and on screen lock clears keys from memory. On desktop the deadline is enforced in Rust, so it holds even if the UI's timers stop (decisions.md D33). In the extension the service worker enforces it with an alarm and also locks when the screen locks (D41). The user can choose 1 minute to 1 hour, and can have the desktop lock when its window loses focus (D39, D40). Android also locks when the screen turns off (on by default) and, if chosen, when Piry goes to the background (D53).
 - Desktop files are readable only by the user on Unix (vault file 0600, folder 0700).
 
 ### A4. Malware on an unlocked device, or a compromised OS
-- **Out of scope.** It can read memory and keystrokes. We reduce exposure (zeroize keys on lock, clipboard auto-clear after 30 s, and on desktop and in the extension also on lock (D42), no secrets in logs) but cannot defend.
+- **Out of scope.** It can read memory and keystrokes. We reduce exposure (zeroize keys on lock, clipboard auto-clear after 30 s, and on desktop, in the extension and on Android also on lock and only while it still holds what Piry copied (D42, D52), no secrets in logs) but cannot defend.
 
 ### A5. Malicious web page (extension autofill)
 - Autofill only fills on an exact registrable-domain match (eTLD+1) and only after a user gesture. No fill into cross-origin iframes. No fill on `http:` pages when the saved URI is `https:`.
