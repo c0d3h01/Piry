@@ -255,7 +255,8 @@ mod tests {
     fn sync_signup_registers_the_same_vault() {
         let (mut c, h, old_rk) = create_with(PW, FAST).unwrap();
         let id = c.upsert(None, None, &note("Wifi")).unwrap();
-        c.vault.ack_push(&id, 3); // pretend an earlier server saw it
+        let op = c.vault.pending[&id].clone();
+        c.vault.ack_push(&id, op, 3); // pretend an earlier server saw it
         assert!(matches!(
             sync_signup(&c, &h, "a@b.c", "wrong password!!"),
             Err(Error::Decrypt)

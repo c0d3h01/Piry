@@ -323,24 +323,44 @@ impl Vault {
             .collect()
     }
 
-    /// The server accepted a push and assigned `rev`.
-    pub fn ack_push(&mut self, id: &str, rev: i64) {
-        if let Some(p) = self.pending.remove(id) {
-            if p.deleted {
-                self.items.remove(id);
-            } else {
-                self.items.insert(
+    /// The server accepted `sent`, the op pushed for `id`, and assigned `rev`. An edit
+    /// made here while `sent` was in flight stays pending, on top of `rev`.
+    pub fn ack_push(&mut self, id: &str, sent: PushOp, rev: i64) {
+        match self.pending.get_mut(id) {
+            Some(p) if *p == sent => {
+                self.pending.remove(id);
+            }
+            Some(p) => p.base_rev = rev,
+            // Another round settled it first.
+            None if sent.deleted || self.items.contains_key(id) => return,
+            // No copy left here: it was deleted while its upload was in flight.
+            None => {
+                self.pending.insert(
                     id.to_string(),
-                    RemoteItem {
-                        id: id.to_string(),
-                        share_id: p.share_id,
-                        rev,
-                        deleted: false,
-                        wrapped_key: p.wrapped_key,
-                        ciphertext: p.ciphertext,
+                    PushOp {
+                        base_rev: rev,
+                        share_id: sent.share_id.clone(),
+                        deleted: true,
+                        wrapped_key: None,
+                        ciphertext: None,
                     },
                 );
             }
+        }
+        if sent.deleted {
+            self.items.remove(id);
+        } else {
+            self.items.insert(
+                id.to_string(),
+                RemoteItem {
+                    id: id.to_string(),
+                    share_id: sent.share_id,
+                    rev,
+                    deleted: false,
+                    wrapped_key: sent.wrapped_key,
+                    ciphertext: sent.ciphertext,
+                },
+            );
         }
     }
 
@@ -445,7 +465,7 @@ mod tests {
         v.apply_pull(s.pull(v.cursor));
         for (id, op) in v.push_ops() {
             match s.push(&id, &op) {
-                Ok(rev) => v.ack_push(&id, rev),
+                Ok(rev) => v.ack_push(&id, op, rev),
                 Err(cur) => {
                     v.resolve_conflict(k, &id, cur).unwrap();
                 }
@@ -454,7 +474,7 @@ mod tests {
         // Push conflict copies made above.
         for (id, op) in v.push_ops() {
             let rev = s.push(&id, &op).unwrap();
-            v.ack_push(&id, rev);
+            v.ack_push(&id, op, rev);
         }
         v.apply_pull(s.pull(v.cursor));
     }
@@ -609,6 +629,26 @@ mod tests {
         assert_eq!(v.pending, pending);
         assert_eq!(v.items[ID].rev, 5);
         assert!(!v.items.contains_key(other));
+    }
+
+    #[test]
+    fn an_upload_another_round_settled_first_is_not_deleted() {
+        // Two rounds at once send the same new item. The server takes the first; the
+        // second's 409 is applied here before the first's 200.
+        let k = keys();
+        let mut server = FakeServer::default();
+        let mut v = Vault::default();
+        let id = v
+            .upsert(&k, None, None, &Item::new(ItemKind::Note, "X"))
+            .unwrap();
+        let op = v.pending[&id].clone();
+        let rev = server.push(&id, &op).unwrap();
+        let current = server.push(&id, &op).unwrap_err();
+        v.resolve_conflict(&k, &id, current).unwrap();
+        v.ack_push(&id, op, rev);
+
+        assert_eq!(v.get(&k, &id).unwrap().name, "X");
+        assert!(v.push_ops().iter().all(|(_, p)| !p.deleted));
     }
 
     #[test]

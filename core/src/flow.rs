@@ -170,7 +170,7 @@ enum SyncStage {
     /// `pass` 0 or 1. `queue` holds the pass's remaining ops; `sent` is in flight.
     Push {
         pass: u8,
-        sent: String,
+        sent: (String, PushOp),
         queue: VecDeque<(String, PushOp)>,
     },
     Done,
@@ -205,15 +205,22 @@ impl SyncFlow {
                 }
                 Ok(self.push(client, 0, client.vault.push_ops().into()))
             }
-            (SyncStage::Push { pass, sent, queue }, Some(r)) => {
+            (
+                SyncStage::Push {
+                    pass,
+                    sent: (id, op),
+                    queue,
+                },
+                Some(r),
+            ) => {
                 match r.status {
                     200 => {
                         let rev = body(r)["rev"].as_i64().ok_or(Error::Format)?;
-                        client.vault.ack_push(&sent, rev);
+                        client.vault.ack_push(&id, op, rev);
                     }
                     409 => {
                         let current: RemoteItem = field(&body(r), "current")?;
-                        client.resolve_conflict(&sent, current)?;
+                        client.resolve_conflict(&id, current)?;
                     }
                     _ => return Err(refused(r)),
                 }
@@ -244,7 +251,7 @@ impl SyncFlow {
                 let req = Request::json(method, format!("/v1/items/{id}"), &op);
                 self.stage = SyncStage::Push {
                     pass,
-                    sent: id,
+                    sent: (id, op),
                     queue,
                 };
                 return Step::Send(req);
