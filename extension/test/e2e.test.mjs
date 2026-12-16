@@ -127,6 +127,29 @@ test("item types, their fields and the shared defaults come from the core", () =
   });
 });
 
+test("strength, TOTP period and a password reset with the recovery key", { timeout: 60_000 }, () => {
+  const weak = JSON.parse(piry.passwordStrength("password1234"));
+  assert.equal(weak.acceptable, false);
+  assert.ok(weak.score < 3 && weak.warning);
+  assert.equal(JSON.parse(piry.passwordStrength("quarry tundra mantle sorrel")).acceptable, true);
+
+  // RFC 6238 SHA-1 vector at t=59, with a 30 s period.
+  const code = JSON.parse(piry.totp("otpauth://totp/x?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8", 59));
+  assert.deepEqual(code, { code: "94287082", remaining: 1, period: 30 });
+  assert.equal(JSON.parse(piry.totp("otpauth://totp/x?secret=GEZDGNBVGY3TQOJQ&period=60", 0)).period, 60);
+
+  const created = piry.createLocalVault("correct horse battery staple");
+  const c = created.takeClient();
+  const id = c.upsert(null, JSON.stringify({ type: "note", name: "Kept", notes: "still here" }));
+  const cache = c.cache();
+  assert.throws(() => piry.resetLocalPassword(created.header, "AAAA-".repeat(12) + "AAAA", "quarry tundra mantle sorrel", cache), /decryption failed/);
+  assert.throws(() => piry.resetLocalPassword(created.header, created.recoveryKey, "short", cache), /password too short/);
+  const reset = piry.resetLocalPassword(created.header, created.recoveryKey.toLowerCase(), "quarry tundra mantle sorrel", cache);
+  assert.equal(JSON.parse(reset.takeClient().get(id)).notes, "still here");
+  assert.equal(JSON.parse(piry.unlockLocal(reset.header, "quarry tundra mantle sorrel", cache).get(id)).name, "Kept");
+  assert.throws(() => piry.unlockLocal(reset.header, "correct horse battery staple", cache), /decryption failed/);
+});
+
 test("local vault first, then opt-in sync: new account and merge into existing", { timeout: 120_000 }, async () => {
   const password = "correct horse battery staple";
 

@@ -83,6 +83,49 @@ pub fn unlock_local(
     ))
 }
 
+/// A local vault whose master password was reset: store `header`, then `takeClient`.
+#[wasm_bindgen]
+pub struct LocalReset {
+    client: Option<Client>,
+    header: String,
+}
+
+#[wasm_bindgen]
+impl LocalReset {
+    #[wasm_bindgen(getter)]
+    pub fn header(&self) -> String {
+        self.header.clone()
+    }
+    #[wasm_bindgen(js_name = takeClient)]
+    pub fn take_client(&mut self) -> Option<WasmClient> {
+        self.client.take().map(WasmClient)
+    }
+}
+
+/// Forgotten master password: unlock with the recovery key and rewrap the account key
+/// under `new_password`. Items are untouched. Only for vaults without sync.
+#[wasm_bindgen(js_name = resetLocalPassword)]
+pub fn reset_local_password(
+    header_json: &str,
+    recovery_key: &str,
+    new_password: &str,
+    cache_json: Option<String>,
+) -> Result<LocalReset, JsError> {
+    let h = LocalHeader::from_json(header_json).map_err(err)?;
+    let c = local::unlock_with_recovery(&h, recovery_key, cache_json.as_deref()).map_err(err)?;
+    let header = local::change_password(&c, &h, new_password).map_err(err)?;
+    Ok(LocalReset {
+        client: Some(c),
+        header: header.to_json(),
+    })
+}
+
+/// `{score, acceptable, warning, suggestions}` for a new master password (core `strength`).
+#[wasm_bindgen(js_name = passwordStrength)]
+pub fn password_strength(password: &str) -> String {
+    to_json(&piry_core::strength::estimate(password))
+}
+
 /// Header for a device that signed in to an existing sync account.
 #[wasm_bindgen(js_name = headerFromLogin)]
 pub fn header_from_login(prelogin_json: &str, bundle_json: &str) -> Result<String, JsError> {
@@ -91,14 +134,16 @@ pub fn header_from_login(prelogin_json: &str, bundle_json: &str) -> Result<Strin
     Ok(LocalHeader::from_login(&p, b).to_json())
 }
 
+/// `{code, remaining, period}` at `unix_secs`.
 #[wasm_bindgen]
 pub fn totp(uri: &str, unix_secs: f64) -> Result<String, JsError> {
     let t = piry_core::totp::Totp::parse(uri).map_err(err)?;
     let now = unix_secs as u64;
     Ok(format!(
-        r#"{{"code":"{}","remaining":{}}}"#,
+        r#"{{"code":"{}","remaining":{},"period":{}}}"#,
         t.code_at(now),
-        t.remaining(now)
+        t.remaining(now),
+        t.period
     ))
 }
 
