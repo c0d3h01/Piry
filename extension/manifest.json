@@ -6,8 +6,7 @@
   "icons": { "32": "icons/32.png", "128": "icons/128.png" },
   "action": { "default_popup": "src/popup.html", "default_icon": { "32": "icons/32.png" } },
   "background": { "service_worker": "src/background.js", "scripts": ["src/background.js"], "type": "module" },
-  "permissions": ["activeTab", "scripting", "storage", "alarms"],
-  "host_permissions": ["https://*.workers.dev/*"],
+  "permissions": ["activeTab", "scripting", "storage", "alarms", "idle", "offscreen", "clipboardRead", "clipboardWrite"],
   "optional_host_permissions": ["https://*/*"],
   "commands": {
     "_execute_action": { "suggested_key": { "default": "Ctrl+Shift+L" } }
