@@ -150,7 +150,7 @@ Each platform had its own sync loop (desktop through `Client::sync`, the extensi
 The redesign follows direction A from the UI prototypes: a dark console with an amber accent, a status strip, monospace for data, and system font stacks only, since the CSP allows no external fonts. Each client used to carry its own colours and spacing.
 - `design/tokens.json` holds colour, type, spacing, radius, size and motion. `design/tokens.mjs` writes `desktop/ui/tokens.css`. Run `make tokens` after editing the JSON.
 - `make tokens-check` runs in `make lint` and in CI. It fails when a generated file differs from what the JSON produces, or when a text and background pair listed under `contrast` falls below its WCAG AA minimum.
-- The extension and Android get their own emitters (CSS, Kotlin Compose theme) when their redesigns land (PR8b, PR8c). Until then they keep their own styles.
+- Android has its emitter, a Kotlin Compose theme (D50). The extension gets its CSS emitter with its redesign (PR8b) and keeps its own styles until then.
 - Reverse: delete `design/`, the two make targets and the CI step, and edit `tokens.css` by hand.
 
 ## D38. Master password strength comes from zxcvbn in the core
@@ -173,3 +173,49 @@ Auto-lock was fixed at 5 minutes.
 - It is off by default. Copying a password and switching to the browser to paste it would lock the vault every time.
 - If the page stops running, the blur lock does not fire. The Rust deadline still does.
 - Reverse: remove the listeners in `session.js` and the `lockOnBlur` field, or move the check to Tauri's `WindowEvent::Focused` in Rust.
+
+## D50. Android's Compose theme is generated from the design tokens
+The Android app used stock Material colours.
+- `design/tokens.mjs` also writes `android/app/src/main/java/app/piry/ui/theme/Tokens.kt`: one `PiryTokens` object whose names are the CSS names in camelCase (`--color-line-soft` is `colorLineSoft`). Colours become `Color(0xAARRGGBB)`, sizes `.sp` and `.dp`, line heights and tracking `.em`, easing `CubicBezierEasing`. `make tokens-check` covers it like the CSS.
+- Font stacks map to the platform's generic families (`FontFamily.Monospace`, `FontFamily.SansSerif`). No font is bundled or downloaded.
+- `Theme.kt` maps the tokens onto a Material 3 dark scheme. Body text is one step larger than on desktop, and a `size.touch` token (48) sets the minimum touch target.
+- Reverse: drop the Kotlin target from `tokens.mjs` and write the theme by hand.
+
+## D51. The sync server must use https; debug builds also allow http to this machine
+Android accepted any server address and sent the master-password-derived `auth_key` to it.
+- `ServerUrl.parse` accepts `https://` only. Debug builds also accept `http://` to `localhost`, `127.0.0.1` and `10.0.2.2` (the emulator's address for the host), for `wrangler dev`. The address may not carry a user, query or fragment, and is stored without a trailing slash.
+- A debug-only `network_security_config.xml` (`src/debug/res/xml`) permits cleartext to the same three hosts. Release builds keep Android's default, which refuses cleartext.
+- Reverse: edit `LOCAL_HOSTS` and the debug network config together.
+
+## D52. Android clears the clipboard only if it still holds Piry's copy
+Clearing the clipboard unconditionally after 30 seconds would wipe whatever the user copied since.
+- Each copy carries a random tag in its `ClipDescription` extras, next to `EXTRA_IS_SENSITIVE`. Clearing reads only the description, which needs no focus and does not make Android show its "pasted" notice, and clears when the tag matches.
+- When Piry is in the background, Android hides the clipboard from it (the description reads as null). Piry then clears anyway: the clipboard cannot be checked, and losing a later copy is better than leaving a password there.
+- The clear runs after the core's `clipboard_clear_secs`, on lock, and from an `AlarmManager` alarm with the tag kept in preferences, so it still runs if Android ends the process first.
+- Reverse: drop the tag check in `ClipboardRule` and clear unconditionally.
+
+## D53. Android's lock preferences
+- The auto-lock interval is one of the core's `auto_lock_choices_secs`, saved in `SharedPreferences`. A value off the list reads as the default, as on desktop (D39). It is checked on resume, before autofill, and by a 5-second watchdog while the vault is open, using `elapsedRealtime`, which keeps counting in deep sleep.
+- Locking when the screen turns off is on by default: it is a clear sign the user has stepped away.
+- Locking when Piry goes to the background is off by default, as on desktop (D40). Opening the system file picker holds it until Piry is back in front.
+- The recovery key screen keeps the screen on and the vault open while it shows, because writing 52 characters down takes longer than the shortest interval. Turning the screen off still locks, and the key is then gone from memory.
+- Reverse: change the defaults in `Vault`.
+
+## D54. MainActivity handles configuration changes itself
+Rotating the phone recreates the activity, and Compose then keeps state only through the saved-state bundle, which would put typed passwords and the recovery key into it.
+- The manifest declares `configChanges` for rotation, screen size, keyboard, density, font scale, night mode and locale, so the activity and its composition survive them. Nothing in the UI uses `rememberSaveable`.
+- If Android does recreate the activity, typed text is lost and the screen starts from the vault's state.
+- Reverse: remove `configChanges` and move non-secret state to `rememberSaveable`.
+
+## D55. Android backups are files the user picks, and the recovery key is copied, not printed
+- Encrypted backups, restores, imports and the plaintext export go through the system file picker (Storage Access Framework). Files over 16 MiB are refused rather than read into memory.
+- Android does not upload backups to the sync server yet. The desktop's upload stays the only one.
+- The recovery key screen offers Copy (cleared like any copied secret) but not Print.
+- The plaintext export asks for the master password first, as on desktop (D34).
+- Reverse: add an upload button that sends `createBackup` output to `PUT /v1/backups/<id>`, and a print path through `PrintManager`.
+
+## D56. Android shows errors as sentences and never shows other exceptions' text
+- Server error codes (`bad_credentials`, `email_taken`, `rate_limited`, `unauthenticated`) and the core's coarse reasons map to sentences. A decryption failure becomes the caller's message, such as "Wrong master password." or "Wrong backup password."
+- Any other exception shows "Something went wrong.", because its message can quote input, which may be vault data.
+- A vault that locked while an operation ran ends it silently.
+- Reverse: edit `AppUi.message`.
