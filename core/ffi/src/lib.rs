@@ -80,7 +80,10 @@ impl From<client::Summary> for Summary {
 #[derive(uniffi::Record)]
 pub struct TotpCode {
     pub code: String,
+    /// Seconds until the code changes.
     pub remaining: u64,
+    /// Seconds each code lasts, usually 30.
+    pub period: u64,
 }
 
 #[uniffi::export]
@@ -177,14 +180,19 @@ pub struct FieldSpec {
 pub struct KindSpec {
     pub kind: String,
     pub label: String,
+    /// The label for a list of them, such as a filter: "Logins".
+    pub plural: String,
     pub fields: Vec<FieldSpec>,
 }
 
 #[derive(uniffi::Record)]
 pub struct Defaults {
+    pub min_password_chars: u32,
     pub password_length: u32,
     pub password_symbols: bool,
     pub auto_lock_secs: u64,
+    /// The auto-lock intervals a user can pick from, shortest first.
+    pub auto_lock_choices_secs: Vec<u64>,
     pub clipboard_clear_secs: u64,
 }
 
@@ -215,13 +223,16 @@ pub fn item_schema() -> ItemSchema {
             .map(|k| KindSpec {
                 kind: kind_name(k.kind),
                 label: k.label.into(),
+                plural: k.plural.into(),
                 fields: k.fields.iter().map(field).collect(),
             })
             .collect(),
         defaults: Defaults {
+            min_password_chars: d.min_password_chars as u32,
             password_length: d.password_length,
             password_symbols: d.password_symbols,
             auto_lock_secs: d.auto_lock_secs,
+            auto_lock_choices_secs: d.auto_lock_choices_secs.to_vec(),
             clipboard_clear_secs: d.clipboard_clear_secs,
         },
     }
@@ -233,7 +244,32 @@ pub fn totp(uri: String, unix_secs: u64) -> Result<TotpCode, PiryError> {
     Ok(TotpCode {
         code: t.code_at(unix_secs),
         remaining: t.remaining(unix_secs),
+        period: t.period,
     })
+}
+
+/// How guessable a new master password is (core `strength`, zxcvbn).
+#[derive(uniffi::Record)]
+pub struct Strength {
+    /// 0 (found within 10^3 guesses) to 4 (needs more than 10^10).
+    pub score: u8,
+    /// Long enough and scores at least 3: accept it as a new master password.
+    pub acceptable: bool,
+    /// What makes it weak, or empty.
+    pub warning: String,
+    /// How to make it stronger. Empty for a strong password.
+    pub suggestions: Vec<String>,
+}
+
+#[uniffi::export]
+pub fn strength(password: String) -> Strength {
+    let s = piry_core::strength::estimate(&zeroize::Zeroizing::new(password));
+    Strength {
+        score: s.score,
+        acceptable: s.acceptable,
+        warning: s.warning,
+        suggestions: s.suggestions,
+    }
 }
 
 #[uniffi::export]
@@ -661,6 +697,30 @@ mod tests {
                 .recv_timeout(std::time::Duration::from_secs(20))
                 .expect("deadlock");
         }
+    }
+
+    #[test]
+    fn schema_strength_and_totp_carry_what_the_clients_show() {
+        let s = item_schema();
+        assert_eq!(s.defaults.min_password_chars, 12);
+        assert_eq!(
+            s.defaults.auto_lock_choices_secs,
+            [60, 300, 900, 1800, 3600]
+        );
+        assert!(s
+            .defaults
+            .auto_lock_choices_secs
+            .contains(&s.defaults.auto_lock_secs));
+        assert_eq!(s.kinds[0].plural, "Logins");
+
+        let weak = strength("password1234".into());
+        assert!(!weak.acceptable && weak.score < 3);
+        assert!(!weak.warning.is_empty());
+        let good = strength("quarry tundra mantle sorrel".into());
+        assert!(good.acceptable && good.score == 4);
+
+        let t = totp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".into(), 59).unwrap();
+        assert_eq!((t.remaining, t.period), (1, 30));
     }
 
     #[test]
