@@ -8,18 +8,40 @@ import android.view.autofill.AutofillManager
 import androidx.activity.compose.setContent
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import app.piry.Vault
+import app.piry.ui.PButton
+import app.piry.ui.PSecretField
+import app.piry.ui.Tone
+import app.piry.ui.bracketed
+import app.piry.ui.card
+import app.piry.ui.gridBackground
+import app.piry.ui.theme.PiryTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import app.piry.ui.theme.PiryTokens as T
 
 /** Shown by the autofill service when the vault is locked. Unlocks, then returns datasets. */
 class AutofillUnlockActivity : FragmentActivity() {
@@ -27,23 +49,30 @@ class AutofillUnlockActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         setContent {
-            MaterialTheme {
-                Surface {
-                    var password by remember { mutableStateOf("") }
-                    var error by remember { mutableStateOf<String?>(null) }
-                    val scope = rememberCoroutineScope()
-                    LaunchedEffect(Unit) { if (Vault.biometricEnabled) bio() }
-                    Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Unlock Piry to fill", style = MaterialTheme.typography.titleLarge)
-                        OutlinedTextField(password, { password = it }, label = { Text("Master password") }, singleLine = true,
-                            visualTransformation = PasswordVisualTransformation())
-                        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                        Button({
-                            scope.launch {
-                                val ok = withContext(Dispatchers.Default) { runCatching { Vault.unlockWithPassword(password) }.isSuccess }
-                                if (ok) finishWithDatasets() else error = "Wrong password"
-                            }
-                        }) { Text("Unlock") }
+            PiryTheme {
+                val password = remember { TextFieldState() }
+                var error by remember { mutableStateOf<String?>(null) }
+                var busy by remember { mutableStateOf(false) }
+                val scope = rememberCoroutineScope()
+                LaunchedEffect(Unit) { if (Vault.biometricEnabled) bio() }
+                fun unlock() {
+                    if (busy || password.text.isEmpty()) return
+                    busy = true
+                    val pw = password.text.toString()
+                    scope.launch {
+                        val ok = withContext(Dispatchers.Default) { runCatching { Vault.unlockWithPassword(pw) }.isSuccess }
+                        busy = false
+                        if (ok) finishWithDatasets() else error = "Wrong master password."
+                    }
+                }
+                Box(Modifier.fillMaxSize().gridBackground().padding(T.space16), contentAlignment = Alignment.Center) {
+                    Column(
+                        Modifier.widthIn(max = 420.dp).fillMaxWidth().card().bracketed().padding(T.space22),
+                        verticalArrangement = Arrangement.spacedBy(T.space14),
+                    ) {
+                        Text("Unlock Piry to fill", style = MaterialTheme.typography.headlineSmall)
+                        PSecretField(password, "Master password", error = error, enabled = !busy, imeAction = ImeAction.Done, onSubmit = ::unlock)
+                        PButton(if (busy) "Unlocking…" else "Unlock", ::unlock, Modifier.fillMaxWidth(), tone = Tone.Primary, enabled = !busy && password.text.isNotEmpty())
                     }
                 }
             }

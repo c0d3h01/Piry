@@ -281,7 +281,7 @@ object Vault {
     }
 
     fun enableBiometric(authenticated: Cipher) {
-        val key = client!!.accountKeyForKeystore()
+        val key = open().accountKeyForKeystore()
         try {
             val ct = authenticated.doFinal(key)
             prefs.edit().putString("bio_iv", b64(authenticated.iv)).putString("bio_ct", b64(ct)).apply()
@@ -315,7 +315,7 @@ object Vault {
     }
 
     /** Milliseconds until auto-lock, for the status strip. */
-    fun autoLockRemainingMs(): Long = AutoLock.remainingMs(lastActive, SystemClock.elapsedRealtime(), autoLockSecs * 1000)
+    fun autoLockRemainingMs(now: Long = SystemClock.elapsedRealtime()): Long = AutoLock.remainingMs(lastActive, now, autoLockSecs * 1000)
 
     /** Forget the keys and clear Piry's copy from the clipboard. Safe to call when already locked. */
     @Synchronized
@@ -327,13 +327,19 @@ object Vault {
         Clipboard.clearIfOurs()
     }
 
-    /** Delete the vault from this device, signing out of sync if it was on. */
+    /**
+     * Delete the vault from this device, signing out of sync if it was on. The files go
+     * before the keys, under the same lock as [save], so a sync finishing meanwhile cannot
+     * write the cache back.
+     */
     fun erase() {
         disableSync()
-        lock()
         disableBiometric()
-        cacheFile.delete()
-        prefs.edit().clear().apply()
+        synchronized(this) {
+            cacheFile.delete()
+            prefs.edit().clear().apply()
+            lock()
+        }
     }
 
     /** Blocking. One sync round (docs/design.md §4.1). Returns rollback warnings. */
