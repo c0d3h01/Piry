@@ -48,8 +48,11 @@ function emitCss() {
   return `/* ${header} */\n:root {\n${lines.join("\n")}\n}\n`;
 }
 
-// Add the extension and Android here when their redesigns land (PR8b, PR8c).
-const TARGETS = [{ file: "desktop/ui/tokens.css", emit: emitCss }];
+// Add Android here when its redesign lands (PR8c).
+const TARGETS = [
+  { file: "desktop/ui/tokens.css", emit: emitCss },
+  { file: "extension/src/tokens.css", emit: emitCss },
+];
 
 /** WCAG 2.x contrast ratio of two opaque #rrggbb colours. */
 function contrast(fg, bg) {
