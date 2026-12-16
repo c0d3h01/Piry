@@ -34,6 +34,8 @@ pub struct FieldSpec {
 pub struct KindSpec {
     pub kind: ItemKind,
     pub label: &'static str,
+    /// The label for a list of them, such as a filter: "Logins".
+    pub plural: &'static str,
     /// In display order. A note has none: its text is the item's `notes`.
     pub fields: &'static [FieldSpec],
 }
@@ -41,18 +43,24 @@ pub struct KindSpec {
 /// Settings every client starts from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Defaults {
+    /// Shortest master password the core accepts.
+    pub min_password_chars: usize,
     pub password_length: u32,
     pub password_symbols: bool,
     /// Inactivity before the vault locks.
     pub auto_lock_secs: u64,
+    /// The auto-lock intervals a user can pick from, shortest first.
+    pub auto_lock_choices_secs: &'static [u64],
     /// How long a copied value stays on the clipboard.
     pub clipboard_clear_secs: u64,
 }
 
 pub const DEFAULTS: Defaults = Defaults {
+    min_password_chars: crate::account::MIN_PASSWORD_CHARS,
     password_length: 20,
     password_symbols: true,
     auto_lock_secs: 5 * 60,
+    auto_lock_choices_secs: &[60, 5 * 60, 15 * 60, 30 * 60, 60 * 60],
     clipboard_clear_secs: 30,
 };
 
@@ -79,6 +87,7 @@ pub const KINDS: &[KindSpec] = &[
     KindSpec {
         kind: ItemKind::Login,
         label: "Login",
+        plural: "Logins",
         fields: &[
             text("username", "username"),
             secret("password", "password", Input::Generated),
@@ -94,11 +103,13 @@ pub const KINDS: &[KindSpec] = &[
     KindSpec {
         kind: ItemKind::Password,
         label: "Password",
+        plural: "Passwords",
         fields: &[secret("secret", "secret", Input::Generated)],
     },
     KindSpec {
         kind: ItemKind::Card,
         label: "Card",
+        plural: "Cards",
         fields: &[
             text("cardholder", "cardholder"),
             secret("number", "number", Input::Text),
@@ -111,6 +122,7 @@ pub const KINDS: &[KindSpec] = &[
     KindSpec {
         kind: ItemKind::Identity,
         label: "Identity",
+        plural: "Identities",
         fields: &[
             text("title", "title"),
             text("first_name", "first name"),
@@ -126,11 +138,13 @@ pub const KINDS: &[KindSpec] = &[
     KindSpec {
         kind: ItemKind::Note,
         label: "Secure note",
+        plural: "Secure notes",
         fields: &[],
     },
     KindSpec {
         kind: ItemKind::ApiKey,
         label: "API key",
+        plural: "API keys",
         fields: &[
             secret("key", "key", Input::Text),
             secret("secret", "secret", Input::Generated),
@@ -262,17 +276,26 @@ mod tests {
     }
 
     #[test]
+    fn auto_lock_default_is_one_of_the_choices() {
+        let c = DEFAULTS.auto_lock_choices_secs;
+        assert!(c.contains(&DEFAULTS.auto_lock_secs));
+        assert!(c.windows(2).all(|w| w[0] < w[1]), "shortest first");
+    }
+
+    #[test]
     fn json_carries_kinds_and_defaults() {
         let v = serde_json::to_value(SCHEMA).unwrap();
         assert_eq!(v["kinds"][0]["kind"], "login");
+        assert_eq!(v["kinds"][0]["plural"], "Logins");
         assert_eq!(
             v["kinds"][0]["fields"][1],
             json!({"key": "password", "label": "password", "secret": true, "input": "generated"})
         );
         assert_eq!(
             v["defaults"],
-            json!({"password_length": 20, "password_symbols": true,
-                "auto_lock_secs": 300, "clipboard_clear_secs": 30})
+            json!({"min_password_chars": 12, "password_length": 20, "password_symbols": true,
+                "auto_lock_secs": 300, "auto_lock_choices_secs": [60, 300, 900, 1800, 3600],
+                "clipboard_clear_secs": 30})
         );
     }
 }

@@ -17,6 +17,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev librsvg2-dev libxdo-dev
       - run: make core-lint core-test
+      - run: make tokens-check
 
   backend:
     runs-on: ubuntu-latest

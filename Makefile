@@ -1,9 +1,9 @@
 # One entry point for local checks. CI runs the same targets.
-.PHONY: check lint test core-lint core-test backend-lint backend-test android extension
+.PHONY: check lint test core-lint core-test backend-lint backend-test tokens tokens-check android extension
 
 check: lint test
 
-lint: core-lint backend-lint
+lint: core-lint backend-lint tokens-check
 test: core-test backend-test
 
 core-lint:
@@ -18,6 +18,13 @@ backend-lint:
 
 backend-test:
 	cd backend && npm test
+
+# Client theme files are generated from design/tokens.json.
+tokens:
+	node design/tokens.mjs
+
+tokens-check:
+	node design/tokens.mjs --check
 
 # Needs ANDROID_HOME, the NDK and `cargo install cargo-ndk`; see android/README.md.
 android:

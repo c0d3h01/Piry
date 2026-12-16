@@ -72,7 +72,9 @@ Turning on sync is opt-in (decisions.md D26):
 ```
 `type` is one of `login`, `password` (standalone passphrase), `card`, `identity`, `note`, `api_key`, each with its own sub-object. Unknown fields are preserved on round-trip so older clients do not drop data.
 
-`core/src/schema.rs` lists each type's label and the fields of its sub-object. A field has a key, a label, a secret flag, and an input kind: `text`, `generated` (offers the password generator), `list` (one value per line), or `totp`. The same module holds the defaults every client shares: generated passwords of 20 characters with symbols, auto-lock after 5 minutes idle, and the clipboard cleared after 30 seconds. Clients build their forms and detail views from it and mask every secret field. They read it with `item_schema()` (UniFFI), `itemSchema()` (wasm), or the desktop `schema` command.
+`core/src/schema.rs` lists each type's label, its plural (for filters), and the fields of its sub-object. A field has a key, a label, a secret flag, and an input kind: `text`, `generated` (offers the password generator), `list` (one value per line), or `totp`. The same module holds the defaults every client shares: master passwords of at least 12 characters, generated passwords of 20 characters with symbols, auto-lock after 5 minutes idle with 1, 5, 15, 30 or 60 minutes on offer, and the clipboard cleared after 30 seconds. Clients build their forms and detail views from it and mask every secret field. They read it with `item_schema()` (UniFFI), `itemSchema()` (wasm), or the desktop `schema` command.
+
+`core/src/strength.rs` scores a new master password from 0 to 4 with zxcvbn, with a warning and suggestions to show. A score of 3 or more and the minimum length make it acceptable. Clients show it as a meter while the user types (decisions.md D38).
 
 ### 2.2 D1 schema (server)
 - `accounts(id, email UNIQUE, kdf JSON, salt, auth_hash, recovery_auth_hash, wrapped_by_password, wrapped_by_recovery, public_key, wrapped_private_key, created_at)`

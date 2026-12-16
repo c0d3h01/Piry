@@ -93,6 +93,7 @@ Harshal's ask: no login at startup; secrets are stored on the device by default.
 
 ## D27. Cap on total Argon2 cost
 `KdfParams::check` also refuses parameters whose memory times passes exceeds 3 GiB (`KdfParams::MAX_COST`, in KiB). The separate bounds (m up to 1 GiB, t up to 100) allowed 1 GiB at t=100, so a server's prelogin answer, an edited local header or a backup file could make one unlock take minutes. The cap still admits the default (64 MiB, t=3, 1/16 of the cap), the 1 GiB maximum at t=3, and the minimum memory at t=100. To raise it, change `MAX_COST`. Clients only read parameters within the cap, so a higher value needs every client updated before any account or backup uses it. The backend's register check does not apply the cap yet.
+
 ## D28. Android autofill trusts web domains only from pinned browsers
 Any app can put any `webDomain` in its view tree. Before this change, an app could claim to be `bank.com` and get that login. Autofill now trusts `webDomain` only from seven browsers: Chrome, Firefox, Brave, Edge, Samsung Internet, DuckDuckGo and Vivaldi. Both the package name and the SHA-256 of its signing certificate must match, and Android checks the certificate with `PackageManager.hasSigningCertificate` (`android/.../autofill/TrustedBrowsers.kt`). Every other app is matched by `androidapp://<package>` only. That includes apps that show a login page in a WebView.
 - Digests come from Google's Credential Manager list of privileged browsers, https://www.gstatic.com/gpm-passkeys-privileged-apps/apps.json. Only the release certificate of each stable package is pinned. The vendors' own `assetlinks.json` files agree for Firefox (accounts.firefox.com), Brave (brave.com), Edge (login.microsoftonline.com) and DuckDuckGo (duckduckgo.com). The Chrome entry is Google's own. For Samsung Internet and Vivaldi, Google's list is the only source. The Bitwarden and KeePassDX lists are byte-for-byte copies of Google's, so they do not count as a second source.
@@ -100,6 +101,7 @@ Any app can put any `webDomain` in its view tree. Before this change, an app cou
 - `hasSigningCertificate` also accepts a certificate from the app's proven rotation history. A browser that rotates its signing key with APK Signature Scheme v3 therefore stays trusted.
 - The page's own scheme is kept. A browser that reports a domain without a scheme gets `http`, because that is how Android reads it (`AssistStructure.ViewNode.setWebDomain`). The core never offers an `https` login on an `http` page, so in that case the user gets no fill rather than a forced `https`. Any scheme other than `http` or `https` fills nothing.
 - To reverse: remove the `trustedBrowser` check in `FillTarget.of` (not recommended), or replace the pinned list with a Digital Asset Links check of each app.
+
 ## D29. Rate limits keyed by email and IP, with a per-IP cap
 D13 keyed failures by email alone, so anyone could lock an owner out by failing 10 logins with their email. Failures are now keyed by email and client IP together, and each IP also has a cap of 100 login and recover attempts across all emails (design.md §3.1). There is no global per-email cap, because a botnet could use one to lock out any account. Many IPs can therefore guess one account's password in parallel. Each guess still costs the attacker one Argon2id run, and the WAF rule from security-review.md is the second line. Each limit is a single upsert with `RETURNING count`, so parallel requests cannot pass a cap. To go back to per-email limits, change the key in `verify` in `backend/src/auth.ts`.
 
@@ -108,6 +110,7 @@ D13 keyed failures by email alone, so anyone could lock an owner out by failing 
 
 ## D31. A member can leave a share
 A member deletes their own membership with `DELETE /v1/shares/:id/members/:own_account_id`. The owner cannot leave. Ownership transfer and share deletion are future work. The server does not force key rotation when a member leaves. As with a removal, the owner client should rotate the share key (design.md §5).
+
 ## D32. Desktop keeps the whole vault in one file and never overwrites one it cannot read
 The desktop app stored the header in `prefs.json` and the items in `vault.json`, written one after the other. A crash between the two writes could pair a new header with items encrypted under the old account key, which loses those items for good after signing in to an existing account. A `prefs.json` that failed to parse was treated as a new install, so the next "Create vault" overwrote the real one.
 - Everything now lives in `local-vault.json` (header, sync server and email, item cache), written to a temporary file, flushed, renamed over the old file, and the folder flushed. The file is mode 0600 and the folder 0700 on Unix.
@@ -142,20 +145,31 @@ Each platform had its own sync loop (desktop through `Client::sync`, the extensi
 - Errors read the same everywhere: the server's `error` code, or `server error <status>`. Desktop sync used to say "server answered <status>", and the extension "sync failed: <status>" or "push failed: <status>". Android still shows the code, or "Server error <status>".
 - Desktop still syncs on a copy of the client (D33). A flow would let it apply each answer under the state lock instead. That changes how edits made during a sync interleave, so it is left for its own change.
 - Reverse: restore `Client::sync` and the removed wasm and UniFFI sync bindings from before this change, and call them from each platform again.
-## D29. Rate limits keyed by email and IP, with a per-IP cap
-D13 keyed failures by email alone, so anyone could lock an owner out by failing 10 logins with their email. Failures are now keyed by email and client IP together, and each IP also has a cap of 100 login and recover attempts across all emails (design.md §3.1). There is no global per-email cap, because a botnet could use one to lock out any account. Many IPs can therefore guess one account's password in parallel. Each guess still costs the attacker one Argon2id run, and the WAF rule from security-review.md is the second line. Each limit is a single upsert with `RETURNING count`, so parallel requests cannot pass a cap. To go back to per-email limits, change the key in `verify` in `backend/src/auth.ts`.
 
-## D30. Backup uploads need Content-Length
-`PUT /v1/backups/:id` streams the body to R2 through a `FixedLengthStream` instead of buffering up to 64 MiB in the Worker. R2 needs the length up front, so a request without `Content-Length` gets `411`, and one whose body does not match it gets `400`. Every client sends a fixed-size body, so none is affected. To drop the requirement, buffer the body with `readBody` again and accept the memory cost.
+## D37. One design token file, generated per client, in the tactical console style
+The redesign follows direction A from the UI prototypes: a dark console with an amber accent, a status strip, monospace for data, and system font stacks only, since the CSP allows no external fonts. Each client used to carry its own colours and spacing.
+- `design/tokens.json` holds colour, type, spacing, radius, size and motion. `design/tokens.mjs` writes `desktop/ui/tokens.css`. Run `make tokens` after editing the JSON.
+- `make tokens-check` runs in `make lint` and in CI. It fails when a generated file differs from what the JSON produces, or when a text and background pair listed under `contrast` falls below its WCAG AA minimum.
+- The extension and Android get their own emitters (CSS, Kotlin Compose theme) when their redesigns land (PR8b, PR8c). Until then they keep their own styles.
+- Reverse: delete `design/`, the two make targets and the CI step, and edit `tokens.css` by hand.
 
-## D31. A member can leave a share
-A member deletes their own membership with `DELETE /v1/shares/:id/members/:own_account_id`. The owner cannot leave. Ownership transfer and share deletion are future work. The server does not force key rotation when a member leaves. As with a removal, the owner client should rotate the share key (design.md §5).
-## D28. Android autofill trusts web domains only from pinned browsers
-Any app can put any `webDomain` in its view tree. Before this change, an app could claim to be `bank.com` and get that login. Autofill now trusts `webDomain` only from seven browsers: Chrome, Firefox, Brave, Edge, Samsung Internet, DuckDuckGo and Vivaldi. Both the package name and the SHA-256 of its signing certificate must match, and Android checks the certificate with `PackageManager.hasSigningCertificate` (`android/.../autofill/TrustedBrowsers.kt`). Every other app is matched by `androidapp://<package>` only. That includes apps that show a login page in a WebView.
-- Digests come from Google's Credential Manager list of privileged browsers, https://www.gstatic.com/gpm-passkeys-privileged-apps/apps.json. Only the release certificate of each stable package is pinned. The vendors' own `assetlinks.json` files agree for Firefox (accounts.firefox.com), Brave (brave.com), Edge (login.microsoftonline.com) and DuckDuckGo (duckduckgo.com). The Chrome entry is Google's own. For Samsung Internet and Vivaldi, Google's list is the only source. The Bitwarden and KeePassDX lists are byte-for-byte copies of Google's, so they do not count as a second source.
-- Beta, nightly and other channels are left out to keep the list short. To add one, take its release digest from the same file, for example `curl -s https://www.gstatic.com/gpm-passkeys-privileged-apps/apps.json | jq -r '.apps[].info | select(.package_name=="com.chrome.beta") | .signatures[] | select(.build=="release") | .cert_fingerprint_sha256'`. Then add the package to `TrustedBrowsers.pinned` and to `<queries>` in the manifest. Android 11+ hides undeclared packages, and `TrustedBrowsersTest` checks that the two lists match.
-- `hasSigningCertificate` also accepts a certificate from the app's proven rotation history. A browser that rotates its signing key with APK Signature Scheme v3 therefore stays trusted.
-- The page's own scheme is kept. A browser that reports a domain without a scheme gets `http`, because that is how Android reads it (`AssistStructure.ViewNode.setWebDomain`). The core never offers an `https` login on an `http` page, so in that case the user gets no fill rather than a forced `https`. Any scheme other than `http` or `https` fills nothing.
-- To reverse: remove the `trustedBrowser` check in `FillTarget.of` (not recommended), or replace the pinned list with a Digital Asset Links check of each app.
-## D27. Cap on total Argon2 cost
-`KdfParams::check` also refuses parameters whose memory times passes exceeds 3 GiB (`KdfParams::MAX_COST`, in KiB). The separate bounds (m up to 1 GiB, t up to 100) allowed 1 GiB at t=100, so a server's prelogin answer, an edited local header or a backup file could make one unlock take minutes. The cap still admits the default (64 MiB, t=3, 1/16 of the cap), the 1 GiB maximum at t=3, and the minimum memory at t=100. To raise it, change `MAX_COST`. Clients only read parameters within the cap, so a higher value needs every client updated before any account or backup uses it. The backend's register check does not apply the cap yet.
+## D38. Master password strength comes from zxcvbn in the core
+The desktop only checked a minimum length, so `password1234` passed.
+- `core/src/strength.rs` wraps the `zxcvbn` crate (3.1, maintained, no network, default features off). It returns a 0 to 4 score, a warning and suggestions. Acceptable means a score of 3 or more and at least `MIN_PASSWORD_CHARS` characters. Only the first 100 characters are scored, which bounds the time.
+- The desktop shows it as a meter and enables Create and Reset only for an acceptable password. The core does not refuse a weak password in `create` or `recover`, so other clients, imports and tests are unchanged.
+- zxcvbn copies the password into strings it does not zeroize. They live in the same process that already holds the password, for the length of one estimate.
+- Reverse: remove the `strength` command and the meter, and drop the crate.
+
+## D39. The auto-lock interval is a preference stored with the local vault
+Auto-lock was fixed at 5 minutes.
+- `Prefs { autoLockSecs, lockOnBlur }` is saved in `local-vault.json` next to the header. The choices are the core's `auto_lock_choices_secs` (1, 5, 15, 30 and 60 minutes). `set_prefs` needs an unlocked vault and refuses any other value. A stored value off the list reads as the default, so a hand-edited file cannot disable auto-lock or break the vault.
+- The Rust deadline (D33) uses the stored interval. Signing in to an existing account keeps the local preferences.
+- Preferences are not encrypted. Anyone who can write the file can set the interval to one hour, but they could also replace the app.
+- Reverse: drop `prefs` from the stored file and use the core default again.
+
+## D40. Lock on blur runs in the page and is off by default
+"Lock when the window loses focus or is minimized" locks on the window's `blur` and on the page becoming hidden.
+- It lives in the page because only the page knows when it opened a file chooser or the print dialog, which also take the focus. The page holds the blur lock while one of them is open.
+- It is off by default. Copying a password and switching to the browser to paste it would lock the vault every time.
+- If the page stops running, the blur lock does not fire. The Rust deadline still does.
+- Reverse: remove the listeners in `session.js` and the `lockOnBlur` field, or move the check to Tauri's `WindowEvent::Focused` in Rust.

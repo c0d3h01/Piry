@@ -66,6 +66,17 @@ fn disable_sync(s: State<App>) -> Res<()> {
     s.disable_sync()
 }
 
+/// How guessable a new master password is, for the strength meter.
+#[tauri::command]
+fn strength(password: String) -> piry_core::strength::Strength {
+    piry_core::strength::estimate(&password)
+}
+
+#[tauri::command(async)]
+fn set_prefs(s: State<App>, prefs: vault::Prefs) -> Res<()> {
+    s.write(|v| v.set_prefs(prefs))
+}
+
 #[tauri::command]
 fn lock(s: State<App>) {
     s.with(|v| v.lock())
@@ -165,7 +176,7 @@ fn totp(s: State<App>, uri: String) -> Res<Value> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    Ok(json!({"code": t.code_at(now), "remaining": t.remaining(now)}))
+    Ok(json!({"code": t.code_at(now), "remaining": t.remaining(now), "period": t.period}))
 }
 
 #[tauri::command]
@@ -199,6 +210,8 @@ pub fn run() {
             enable_sync_new,
             enable_sync_existing,
             disable_sync,
+            strength,
+            set_prefs,
             lock,
             erase,
             sync,
