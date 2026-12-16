@@ -1,4 +1,5 @@
 // Popup UI. Renders with textContent only; all vault work happens in the background worker.
+import { digest } from "./clipboard.js";
 const app = document.getElementById("app");
 
 function h(tag, props = {}, ...children) {
@@ -31,8 +32,7 @@ async function send(type, args = {}) {
 async function copy(label, value) {
   await navigator.clipboard.writeText(value);
   toast(`${label} copied`);
-  // shortcut: the popup closes on blur, so this clear only runs if it stays open that long; a background clipboard clear needs an offscreen document.
-  setTimeout(() => navigator.clipboard.writeText("").catch(() => {}), schema.defaults.clipboard_clear_secs * 1000);
+  await send("clipArm", { label, digest: await digest(value) });
 }
 
 async function activeTab() {
@@ -48,13 +48,14 @@ async function route() {
   const s = await send("status");
   if (!s.setUp) return setupView();
   if (!s.unlocked) return lockedView(s);
+  if (s.pendingRecovery) return recoveryView(await send("pendingRecoveryKey"), s.pendingRecovery === "sync" ? "Sync is on. This new recovery key replaces the old one. Keep it offline. It will not be shown again." : null);
   return mainView(s);
 }
 
 function recoveryView(key, note) {
   app.replaceChildren(h("h2", { text: "Save your recovery key" }),
     h("p", { text: note ?? "The only way back in if you forget your master password. Keep it offline. It will not be shown again." }),
-    h("pre", { text: key }), h("button", { onclick: route }, "I saved it"));
+    h("pre", { text: key }), h("button", { onclick: () => send("confirmRecovery").then(route) }, "I saved it"));
 }
 
 // First run: the vault lives in this browser. Sync is optional.
@@ -63,9 +64,9 @@ function setupView() {
   const pw2 = h("input", { placeholder: "Repeat master password", type: "password" });
   const create = async () => {
     if (pw.value !== pw2.value) return toast("Passwords do not match");
-    const rk = await send("create", { password: pw.value });
+    await send("create", { password: pw.value });
     pw.value = pw2.value = "";
-    recoveryView(rk);
+    route();
   };
   app.replaceChildren(h("h2", { text: "Piry" }),
     h("small", { text: "Your vault is stored encrypted in this browser. No account is needed. You can turn on sync later." }),
@@ -89,7 +90,7 @@ function syncView(firstRun) {
     if (!(await chrome.permissions.request({ origins: [origin + "/*"] }))) return toast("Permission needed to reach the server");
     const r = await send(type, { server: server.value, email: email.value, password: pw.value });
     pw.value = "";
-    if (type === "enableSyncNew") return recoveryView(r, "Sync is on. This new recovery key replaces the old one. Keep it offline. It will not be shown again.");
+    if (type === "enableSyncNew") return route();
     toast(r ? `Sync on. ${r} local item(s) added.` : "Sync on");
     route();
   };
@@ -103,14 +104,16 @@ function syncView(firstRun) {
 
 function settingsView(s) {
   let armed = false;
+  const pw = h("input", { placeholder: "Master password", type: "password", hidden: "" });
   const erase = h("button", { class: "ghost" }, "Erase vault from this browser");
   erase.addEventListener("click", async () => {
     if (!armed) {
       armed = true;
       erase.textContent = s.syncOn ? "Erase local copy?" : "Erase forever? No other copy exists";
-      return;
+      pw.hidden = false;
+      return pw.focus();
     }
-    await send("erase");
+    await send("erase", { password: pw.value });
     route();
   });
   app.replaceChildren(h("button", { class: "ghost", onclick: route }, "← Back"),
@@ -120,7 +123,7 @@ function settingsView(s) {
     s.syncOn
       ? h("button", { class: "ghost", onclick: async () => { await send("disableSync"); toast("Sync off"); route(); } }, "Turn off sync")
       : h("button", { onclick: () => syncView(false) }, "Turn on sync"),
-    h("h3", { text: "This browser" }), erase);
+    h("h3", { text: "This browser" }), pw, erase);
 }
 
 function lockedView(s) {
