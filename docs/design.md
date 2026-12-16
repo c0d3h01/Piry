@@ -134,6 +134,7 @@ Failures are keyed by email and IP together, so failures from one address cannot
 - A single global counter assigns `rev` on every write. Clients keep `cursor` (highest rev seen).
 - Pull: `GET /v1/sync?since=cursor` returns items the caller can see with `rev > since`, plus every item of a share the caller joined after `since`. Shares and memberships are returned in full each time; a share that disappears means the client was removed and purges it locally.
 - Push: optimistic concurrency. `PUT` carries `base_rev` (0 for new). If the server's rev differs, it answers `409` with the current item; the core merges by keeping both versions (the local one is saved as a copy named "… (conflict)"). No silent last-write-wins.
+- An accepted push records the version that was sent as the server's at the new `rev`. An edit or delete made while that push was in flight stays pending on top of that `rev` and goes up in the same round or the next.
 - Deletes are tombstones so other devices learn about them.
 - Item ids are 128 random bits as 32 lowercase hex characters, made by the core. The core skips a pulled item with any other id, and refuses a `409` whose current item has another id or a lower `rev` than one it already saw.
 - The core's `sync` module is transport-agnostic: platforms provide the HTTP call, the core builds requests and applies responses.
