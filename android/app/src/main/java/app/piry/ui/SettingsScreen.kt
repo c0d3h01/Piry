@@ -85,6 +85,7 @@ fun SettingsScreen(ui: AppUi) {
         Page {
             LockSection()
             BiometricSection(ui)
+            PasswordSection(ui)
             Section("Copied secrets", "Piry clears the clipboard ${SCHEMA.defaults.clipboardClearSecs} seconds after you copy a secret, and when the vault locks, if the clipboard still holds what Piry put there.") {}
             SyncSection(ui)
             DataSection(ui)
@@ -140,6 +141,44 @@ private fun BiometricSection(ui: AppUi) {
                 on = false
             }
         }, enabled = available || on)
+    }
+}
+
+/** Change the master password of a local vault. The account key, recovery key and biometrics stay as they are. */
+@Composable
+private fun PasswordSection(ui: AppUi) {
+    val idle = ui.busy == null
+    var open by remember { mutableStateOf(false) }
+    val current = remember { TextFieldState() }
+    val np = remember { NewPassword() }
+    var error by remember { mutableStateOf<String?>(null) }
+    if (Vault.syncOn) {
+        return Section("Master password", "With sync on, the master password belongs to your sync account. Changing it from Android is not supported yet.") {}
+    }
+    Section("Master password", "Your items and recovery key stay as they are.") {
+        if (!open) return@Section PButton("Change master password…", { open = true }, enabled = idle)
+        PSecretField(current, "Current master password", enabled = idle, imeAction = ImeAction.Next)
+        NewPasswordFields(np, "New master password", SCHEMA.defaults.minPasswordChars.toInt(), enabled = idle)
+        ErrorLine(error)
+        Row(horizontalArrangement = Arrangement.spacedBy(T.space10)) {
+            PButton("Cancel", {
+                open = false
+                current.clearText()
+                np.clear()
+                error = null
+            }, Modifier.weight(1f), enabled = idle)
+            PButton("Change", {
+                error = null
+                val old = current.text.toString()
+                val new = np.value
+                ui.run("Changing master password…", wrongKey = "Wrong master password.", onError = { error = it }, work = { Vault.changePassword(old, new) }) {
+                    open = false
+                    current.clearText()
+                    np.clear()
+                    ui.notify("Master password changed.")
+                }
+            }, Modifier.weight(1f), tone = Tone.Primary, enabled = idle && np.ready && current.text.isNotEmpty())
+        }
     }
 }
 

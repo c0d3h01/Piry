@@ -217,6 +217,14 @@ object Vault {
         setClient(c)
     }
 
+    /** Local vaults only: rewrap the account key under a new password. Blocking (Argon2id, twice). */
+    fun changePassword(current: String, newPassword: String) {
+        check(!syncOn) { "turn off sync first" }
+        checkPassword(current)
+        val newHeader = open().localChangePassword(header!!, newPassword)
+        prefs.edit().putString("header", newHeader).apply()
+    }
+
     /** Turn on sync with a new account holding this vault. Blocking. Returns the new recovery key. */
     fun enableSyncNew(server: ServerUrl, email: String, password: String): String {
         val c = open()
