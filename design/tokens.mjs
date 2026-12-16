@@ -102,6 +102,7 @@ ${lines.join("\n")}
 
 const TARGETS = [
   { file: "desktop/ui/tokens.css", emit: emitCss },
+  { file: "extension/src/tokens.css", emit: emitCss },
   { file: "android/app/src/main/java/app/piry/ui/theme/Tokens.kt", emit: emitKotlin },
 ];
 

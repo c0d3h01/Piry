@@ -5,7 +5,7 @@
   "scripts": {
     "wasm": "cargo build -p piry-wasm --target wasm32-unknown-unknown --release --locked && wasm-bindgen ../target/wasm32-unknown-unknown/release/piry_wasm.wasm --target web --out-dir dist/pkg && wasm-bindgen ../target/wasm32-unknown-unknown/release/piry_wasm.wasm --target nodejs --out-dir build/node-pkg && node -e \"require('fs').writeFileSync('build/node-pkg/package.json', '{\\\"type\\\":\\\"commonjs\\\"}')\"",
     "build": "npm run wasm && node scripts/build.mjs",
-    "lint": "node --check src/background.js && node --check src/popup.js && node --check src/sync.js && node --check src/fill.js",
+    "lint": "for f in src/*.js; do node --check \"$f\" || exit 1; done",
     "test": "node --test test/*.test.mjs"
   }
 }

@@ -60,7 +60,7 @@ One Rust binary for macOS and Windows that links the core directly. The UI is ~3
 Touch ID and Windows Hello need per-platform native code to guard a key the way Android's Keystore does. Storing the account key in the plain OS credential store would be weaker than the password, so desktop is password-only for now.
 
 ## D19. Extension keeps the account key in storage.session while unlocked
-MV3 service workers are killed after ~30 s idle. Keeping the key only in worker memory would lock the vault constantly. `chrome.storage.session` is memory-only, cleared on browser exit, and not readable by content scripts. Auto-lock (5 min) removes it.
+MV3 service workers are killed after ~30 s idle. Keeping the key only in worker memory would lock the vault constantly. `chrome.storage.session` is memory-only, cleared on browser exit, and not readable by content scripts. Auto-lock (D41) removes it.
 
 ## D20. Extension session token in storage.local
 The bearer token is stored unencrypted in extension storage (like a cookie). It grants access to ciphertext only. Encrypting it under the account key would force a full login after every restart, since unlock is offline.
@@ -127,7 +127,7 @@ Every desktop command used to hold one mutex for its whole run, so a sync stuck 
 - Reverse: hold the state mutex in each command again. PR5 is meant to move the sync loop into the core as a state machine, which would let the platform apply each step under the lock instead of using a copy.
 
 ## D34. Desktop asks for the master password before erasing the vault or exporting plaintext
-An unlocked window was enough to delete a vault that may exist nowhere else, or to write every password to Downloads in plain text. Both now take the master password, checked with Argon2id against the stored header outside the state lock. Exports (plaintext and encrypted) are created new with mode 0600 on Unix and never overwrite an existing file. The extension and Android still ask for a second click only; PR8 brings them in line.
+An unlocked window was enough to delete a vault that may exist nowhere else, or to write every password to Downloads in plain text. Both now take the master password, checked with Argon2id against the stored header outside the state lock. Exports (plaintext and encrypted) are created new with mode 0600 on Unix and never overwrite an existing file. The extension asks for it too since D45. Android still asks for a second click only; PR8c brings it in line.
 - Reverse: drop the `check_password` calls in `App::erase` and `App::export`.
 
 ## D35. The core owns the item schema and the shared defaults
@@ -148,9 +148,9 @@ Each platform had its own sync loop (desktop through `Client::sync`, the extensi
 
 ## D37. One design token file, generated per client, in the tactical console style
 The redesign follows direction A from the UI prototypes: a dark console with an amber accent, a status strip, monospace for data, and system font stacks only, since the CSP allows no external fonts. Each client used to carry its own colours and spacing.
-- `design/tokens.json` holds colour, type, spacing, radius, size and motion. `design/tokens.mjs` writes `desktop/ui/tokens.css`. Run `make tokens` after editing the JSON.
+- `design/tokens.json` holds colour, type, spacing, radius, size and motion. `design/tokens.mjs` writes `desktop/ui/tokens.css`, `extension/src/tokens.css` and Android's `Tokens.kt`. Run `make tokens` after editing the JSON.
 - `make tokens-check` runs in `make lint` and in CI. It fails when a generated file differs from what the JSON produces, or when a text and background pair listed under `contrast` falls below its WCAG AA minimum.
-- Android has its emitter, a Kotlin Compose theme (D50). The extension gets its CSS emitter with its redesign (PR8b) and keeps its own styles until then.
+- The extension's popup uses the same CSS, written to `extension/src/tokens.css`. Android has its own emitter, a Kotlin Compose theme written to `android/app/src/main/java/app/piry/ui/theme/Tokens.kt` (D50).
 - Reverse: delete `design/`, the two make targets and the CI step, and edit `tokens.css` by hand.
 
 ## D38. Master password strength comes from zxcvbn in the core
@@ -173,6 +173,40 @@ Auto-lock was fixed at 5 minutes.
 - It is off by default. Copying a password and switching to the browser to paste it would lock the vault every time.
 - If the page stops running, the blur lock does not fire. The Rust deadline still does.
 - Reverse: remove the listeners in `session.js` and the `lockOnBlur` field, or move the check to Tauri's `WindowEvent::Focused` in Rust.
+
+## D41. Extension auto-lock: the user's interval, enforced by the service worker, and screen lock
+The extension locked after a fixed 5 minutes, checked when the popup asked for something.
+- The interval is one of the core's `auto_lock_choices_secs`, saved as `prefs.autoLockSecs` in `storage.local` like desktop's (D39). A value off the list reads as the default.
+- The deadline lives in `storage.session` next to the account key, with a `chrome.alarms` alarm at that time. Every handler that uses the vault moves it. The popup reports typing and clicks at most every 10 seconds, and while the recovery key is on screen. Reading a TOTP code does not count, so an open item cannot hold the vault open. A worker that wakes after the deadline locks before it answers.
+- `chrome.idle.onStateChanged` locks on `"locked"`, which Chrome reports when the screen locks and, on most systems, on sleep. `"idle"` is left to the deadline: it fires after a system-wide idle time that Piry does not choose. Firefox may not report `"locked"` at all, so there the deadline is what locks.
+- Lock on blur (D40) does not apply: the popup closes when it loses focus, and the vault stays unlocked behind it by design.
+- Reverse: drop the `prefs` read and the idle listener in `background.js`.
+
+## D42. The extension clears the clipboard from the service worker, only if it still holds Piry's value
+The popup used to clear the clipboard with a timer, which stopped when the popup closed, so a copied password usually stayed on the clipboard.
+- On copy the popup writes the value and sends the worker a label and the SHA-256 digest of the value, never the value. The worker keeps them in `storage.session` and sets a `chrome.alarms` alarm for `clipboard_clear_secs` (30 s). Alarms fire at most every 30 s in packed extensions, so this is the shortest delay they allow.
+- When the alarm fires, or on lock, the worker opens an offscreen document (`reasons: ["CLIPBOARD"]`). It reads the clipboard with `execCommand("paste")` and empties it only if the digest matches, then the worker closes it. A service worker has no DOM, and MV3 gives it no other way to read the clipboard.
+- That needs the `clipboardRead` and `clipboardWrite` permissions, and Chrome warns at install that Piry can read and modify data you copy and paste. Without `clipboardRead`, or where reading fails, the worker empties the clipboard anyway: losing something the user copied since is better than leaving a secret there.
+- Firefox runs the background as an event page with a DOM, so it does the same work in the background page.
+- The popup shows the countdown in its status strip and can clear early. Locking clears it too.
+- Reverse: drop the offscreen document and the two permissions, and clear from the popup only.
+
+## D43. An unconfirmed recovery key waits in storage.session
+Creating a vault (and turning on sync with a new account) shows the recovery key once. The popup closes whenever it loses focus, for example when the user switches to a password manager or a notes app to save the key, and the key used to be lost with it.
+- The worker keeps the new key in `storage.session` until the user retypes a group and confirms. A reopened popup shows the same key. Confirming or locking removes it.
+- It is the same exposure as the account key next to it (D19): memory only, gone when the browser closes, not readable by content scripts, and only while the vault is unlocked.
+- Reverse: return the key from `create` and `enableSyncNew` and drop `pendingRecoveryKey`.
+
+## D44. The extension asks for its sync server's origin only, and only while sync is on
+The manifest granted `https://*.workers.dev/*` at install, which covers every Worker on Cloudflare's shared domain, not only Piry's. The Worker no longer answers there anyway (`workers_dev` is off).
+- `host_permissions` is gone. `optional_host_permissions` keeps `https://*/*` so the popup can ask for the one origin the user typed, when they turn on sync. Turning sync off gives it back.
+- If the permission is missing later (removed in the browser's settings), sync stops with a clear error and Settings offers "Allow access" to ask again.
+- Fill still uses `activeTab`, which a click on the toolbar button grants for that tab.
+- Reverse: put a `host_permissions` entry back in `manifest.json`.
+
+## D45. The extension asks for the master password before erasing the vault
+Desktop does since D34. Erasing in the extension now needs the guard lifted and the master password, checked with Argon2id against the stored header in the worker.
+- Reverse: drop the password from the `erase` handler and the dialog.
 
 ## D50. Android's Compose theme is generated from the design tokens
 The Android app used stock Material colours.

@@ -5,9 +5,9 @@
 use std::collections::BTreeMap;
 
 use piry_core::client::Client;
-use piry_core::flow::{self, FlowError, Request, SignInFlow, SignUpFlow, SyncFlow};
+use piry_core::flow::{self, FlowError, Request, Response, SignInFlow, SignUpFlow, Step, SyncFlow};
 use piry_core::item::{Item, ItemKind};
-use piry_core::local;
+use piry_core::local::{self, LocalHeader};
 use serde_json::{json, Value};
 
 const PW: &str = "a long enough password";
@@ -143,6 +143,32 @@ fn sync(c: &mut Client, s: &mut Server) -> Result<Vec<String>, String> {
     flow::run(|r| f.next(c, r), |req| s.send(req)).map_err(|e| e.to_string())
 }
 
+/// One sync round in which `edit` runs once, on the first item push, after the server
+/// handled it and before its answer comes back, as a save made while a push is in flight
+/// would. `edit` gets the id of the item in flight.
+fn sync_editing_in_flight(c: &mut Client, s: &mut Server, edit: impl FnOnce(&mut Client, &str)) {
+    let mut f = SyncFlow::new();
+    let mut edit = Some(edit);
+    let mut step = f.next(c, None).unwrap();
+    while let Step::Send(req) = step {
+        let (status, body) = s.send(&req).unwrap();
+        if let Some(id) = req.path.strip_prefix("/v1/items/") {
+            if let Some(edit) = edit.take() {
+                edit(c, id);
+            }
+        }
+        step = f
+            .next(
+                c,
+                Some(Response {
+                    status,
+                    body: &body,
+                }),
+            )
+            .unwrap();
+    }
+}
+
 fn note(name: &str) -> Item {
     let mut it = Item::new(ItemKind::Note, name);
     it.notes = "secret".into();
@@ -266,6 +292,77 @@ fn a_refused_request_ends_the_round_and_keeps_what_was_accepted() {
     s.refuse = Some(("GET", 500));
     assert_eq!(sync(&mut a, &mut s).unwrap_err(), "server error 500");
     assert_eq!(s.take_log(), ["GET /v1/sync?since=0"]);
+}
+
+/// After one more round on `a`, `a` and a fresh device on the same vault both show
+/// `expected`, and `a` has nothing left to upload.
+fn assert_delivered(a: &mut Client, header: &LocalHeader, s: &mut Server, expected: &[&str]) {
+    sync(a, s).unwrap();
+    let mut b = local::unlock(header, PW, None).unwrap();
+    sync(&mut b, s).unwrap();
+    assert_eq!(names(a), expected);
+    assert_eq!(names(&b), expected);
+    assert!(a.vault.push_ops().is_empty());
+}
+
+#[test]
+fn a_save_made_while_the_item_is_in_flight_is_kept_and_uploaded() {
+    let (mut a, header, _) = local::create(PW).unwrap();
+    let mut s = Server::default();
+    let x = a.upsert(None, None, &note("X")).unwrap();
+    sync(&mut a, &mut s).unwrap();
+
+    a.upsert(Some(&x), None, &note("X v2")).unwrap();
+    sync_editing_in_flight(&mut a, &mut s, |c, _| {
+        c.upsert(Some(&x), None, &note("X v3")).unwrap();
+    });
+    assert_eq!(names(&a), ["X v3"]);
+    assert_delivered(&mut a, &header, &mut s, &["X v3"]);
+}
+
+#[test]
+fn a_save_to_a_queued_item_made_during_a_push_is_kept_and_uploaded() {
+    let (mut a, header, _) = local::create(PW).unwrap();
+    let mut s = Server::default();
+    let mut ids = [
+        a.upsert(None, None, &note("")).unwrap(),
+        a.upsert(None, None, &note("")).unwrap(),
+    ];
+    // Pending edits go up in id order.
+    ids.sort();
+    let [first, second] = ids;
+    a.upsert(Some(&first), None, &note("First")).unwrap();
+    a.upsert(Some(&second), None, &note("Second")).unwrap();
+
+    sync_editing_in_flight(&mut a, &mut s, |c, sent| {
+        assert_eq!(sent, first);
+        c.upsert(Some(&second), None, &note("Second v2")).unwrap();
+    });
+    assert_eq!(names(&a), ["First", "Second v2"]);
+    assert_delivered(&mut a, &header, &mut s, &["First", "Second v2"]);
+}
+
+#[test]
+fn a_delete_made_while_the_item_is_in_flight_reaches_the_server() {
+    let (mut a, header, _) = local::create(PW).unwrap();
+    let mut s = Server::default();
+    let x = a.upsert(None, None, &note("X")).unwrap();
+    sync(&mut a, &mut s).unwrap();
+
+    a.upsert(Some(&x), None, &note("X v2")).unwrap();
+    sync_editing_in_flight(&mut a, &mut s, |c, _| c.delete(&x).unwrap());
+    assert!(names(&a).is_empty());
+    assert_delivered(&mut a, &header, &mut s, &[]);
+}
+
+#[test]
+fn a_new_item_deleted_during_its_first_upload_is_deleted_on_the_server() {
+    let (mut a, header, _) = local::create(PW).unwrap();
+    let mut s = Server::default();
+    let x = a.upsert(None, None, &note("X")).unwrap();
+    sync_editing_in_flight(&mut a, &mut s, |c, _| c.delete(&x).unwrap());
+    assert!(names(&a).is_empty());
+    assert_delivered(&mut a, &header, &mut s, &[]);
 }
 
 #[test]
