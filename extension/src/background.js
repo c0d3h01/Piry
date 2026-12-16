@@ -409,9 +409,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(""))) return false;
   // Own properties only, so "constructor" or "__proto__" never reach a function.
   if (typeof msg?.type !== "string" || !Object.hasOwn(handlers, msg.type)) return false;
+  // Every reply carries the auto-lock deadline, so the popup's countdown matches it.
+  const answer = (r) => session.get("lockAt").then(({ lockAt }) => reply({ ...r, lockAt: lockAt ?? null }));
   Promise.resolve()
     .then(() => handlers[msg.type](msg))
-    .then((value) => reply({ ok: true, value }))
-    .catch((e) => reply({ ok: false, error: String(e?.message ?? e) }));
+    .then((value) => answer({ ok: true, value }))
+    .catch((e) => answer({ ok: false, error: String(e?.message ?? e) }));
   return true;
 });

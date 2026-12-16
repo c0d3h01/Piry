@@ -184,6 +184,8 @@ test("reading the live code does not keep the vault open; using it does", async 
   await send("get", { id });
   assert.ok((await session.get("lockAt")).lockAt > before + 50_000);
   assert.ok((await send("touch")) > before + 50_000);
+  const reply = await message({ type: "list" });
+  assert.equal(reply.lockAt, (await session.get("lockAt")).lockAt, "replies carry the deadline");
 });
 
 test("the clipboard is cleared by digest after the timeout, and on lock", async () => {
