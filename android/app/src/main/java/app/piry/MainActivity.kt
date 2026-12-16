@@ -82,12 +82,7 @@ class MainActivity : FragmentActivity() {
 
     /** Copy as sensitive (hidden from clipboard previews) and clear after the core's clipboard delay. */
     fun copy(label: String, value: String) {
-        val cm = getSystemService(ClipboardManager::class.java)
-        val clip = ClipData.newPlainText(label, value).apply {
-            description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
-        }
-        cm.setPrimaryClip(clip)
-        Handler(Looper.getMainLooper()).postDelayed({ runCatching { cm.clearPrimaryClip() } }, SCHEMA.defaults.clipboardClearSecs.toLong() * 1000)
+        Clipboard.copy(label, value)
         toast("$label copied")
     }
 
@@ -242,7 +237,7 @@ class MainActivity : FragmentActivity() {
             PasswordField(password, { password = it }, if (firstRun) "Master password" else "Current master password")
             Button({
                 var n = 0
-                run({ n = Vault.enableSyncExisting(server, email, password) }) {
+                run({ n = Vault.enableSyncExisting(serverUrl(server), email, password) }) {
                     password = ""
                     toast(if (n > 0) "Sync on. $n local item(s) added to your account." else "Sync on")
                     screen = Screen.List
@@ -250,7 +245,7 @@ class MainActivity : FragmentActivity() {
             }) { Text("Sign in to existing account") }
             if (!firstRun) OutlinedButton({
                 var rk = ""
-                run({ rk = Vault.enableSyncNew(server, email, password) }) { password = ""; recovery = rk }
+                run({ rk = Vault.enableSyncNew(serverUrl(server), email, password) }) { password = ""; recovery = rk }
             }) { Text("Create sync account") }
             TextButton({ back() }) { Text("Back") }
         }
@@ -442,6 +437,14 @@ class MainActivity : FragmentActivity() {
         OutlinedTextField(value, onChange, label = { Text(label) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false))
+    }
+
+    private fun serverUrl(input: String): ServerUrl {
+        val debug = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        return when (val r = ServerUrl.parse(input, debug)) {
+            is ServerUrl.Result.Valid -> r.url
+            is ServerUrl.Result.Invalid -> throw IllegalStateException("The server address must start with https://")
+        }
     }
 
     companion object {

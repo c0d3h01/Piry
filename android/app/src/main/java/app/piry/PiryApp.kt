@@ -1,10 +1,19 @@
 package app.piry
 
 import android.app.Application
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Base64
+import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import org.json.JSONObject
 import uniffi.piry_ffi.PiryClient
 import uniffi.piry_ffi.SignInFlow
@@ -12,7 +21,6 @@ import uniffi.piry_ffi.SignUpFlow
 import uniffi.piry_ffi.SyncFlow
 import uniffi.piry_ffi.createLocalVault
 import uniffi.piry_ffi.headerFromLogin
-import uniffi.piry_ffi.itemSchema
 import uniffi.piry_ffi.openWithAccountKey
 import uniffi.piry_ffi.unlockLocal
 import uniffi.piry_ffi.unlockLocalWithRecovery
@@ -23,6 +31,23 @@ class PiryApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Vault.init(this)
+        Clipboard.init(this)
+        // SCREEN_OFF is a protected broadcast only the system sends, so the receiver needs no export flag.
+        registerReceiver(
+            object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    if (Vault.lockOnScreenOff) Vault.lock()
+                }
+            },
+            IntentFilter(Intent.ACTION_SCREEN_OFF),
+        )
+        // ON_STOP comes once no Piry activity is visible, about a second after the last one stops,
+        // so rotating the screen does not count.
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStop(owner: LifecycleOwner) {
+                if (Vault.lockOnBackground && !Vault.holdBackgroundLock) Vault.lock()
+            }
+        })
     }
 }
 
@@ -36,14 +61,16 @@ class PiryApp : Application() {
 object Vault {
     private lateinit var prefs: SharedPreferences
     private lateinit var cacheFile: File
+    private val main = Handler(Looper.getMainLooper())
 
-    @Volatile
-    var client: PiryClient? = null
-        private set
+    /** Snapshot state, so screens follow a lock that happens elsewhere (watchdog, screen off, autofill). */
+    private val clientState = mutableStateOf<PiryClient?>(null)
+
+    /** The open vault, or null while locked. */
+    val client: PiryClient? get() = clientState.value
 
     @Volatile
     private var lastActive = 0L
-    private val autoLockMs = itemSchema().defaults.autoLockSecs.toLong() * 1000
 
     fun init(ctx: Context) {
         prefs = ctx.getSharedPreferences("piry", Context.MODE_PRIVATE)
@@ -68,6 +95,47 @@ object Vault {
     val server get() = prefs.getString("server", "") ?: ""
     val biometricEnabled get() = prefs.contains("bio_ct")
 
+    /** Argon2id memory cost of the stored header, for the lock screen. */
+    val kdfMib: Int? get() = header?.let { JSONObject(it).optJSONObject("kdf")?.optInt("m")?.div(1024) }
+
+    /** The open vault. Throws when locked, which `run` in the UI reports as nothing done. */
+    fun open(): PiryClient = client ?: throw IllegalStateException("locked")
+
+    // Lock preferences (docs/decisions.md D53). Not secret: anyone who can write them can also replace the app.
+
+    /** Idle time before the vault locks: one of the core's choices, else the default (D39). */
+    val autoLockSecs: Long
+        get() {
+            val d = SCHEMA.defaults
+            val stored = runCatching { prefs.getLong(AUTO_LOCK, 0) }.getOrNull()?.takeIf { prefs.contains(AUTO_LOCK) }
+            return AutoLock.intervalSecs(stored, d.autoLockChoicesSecs.map { it.toLong() }, d.autoLockSecs.toLong())
+        }
+
+    fun setAutoLockSecs(secs: Long) {
+        require(SCHEMA.defaults.autoLockChoicesSecs.any { it.toLong() == secs }) { "not an auto-lock choice" }
+        prefs.edit().putLong(AUTO_LOCK, secs).apply()
+        touch()
+    }
+
+    /** On by default: turning the screen off is a clear sign the user has stepped away. */
+    var lockOnScreenOff: Boolean
+        get() = prefs.getBoolean(LOCK_SCREEN_OFF, true)
+        set(v) = prefs.edit().putBoolean(LOCK_SCREEN_OFF, v).apply()
+
+    /** Off by default, as on desktop (D40): copying a password into another app would lock every time. */
+    var lockOnBackground: Boolean
+        get() = prefs.getBoolean(LOCK_BACKGROUND, false)
+        set(v) = prefs.edit().putBoolean(LOCK_BACKGROUND, v).apply()
+
+    /** Set while Piry opens the system file picker, which sends it to the background on purpose. */
+    @Volatile
+    var holdBackgroundLock = false
+
+    private const val AUTO_LOCK = "auto_lock_secs"
+    private const val LOCK_SCREEN_OFF = "lock_screen_off"
+    private const val LOCK_BACKGROUND = "lock_background"
+    private const val WATCH_MS = 5_000L
+
     private fun b64(b: ByteArray) = Base64.encodeToString(b, Base64.NO_WRAP)
     private fun unb64(s: String) = Base64.decode(s, Base64.NO_WRAP)
 
@@ -90,7 +158,8 @@ object Vault {
 
     private fun readCache(): String? = cacheFile.takeIf { it.exists() }?.readText()
 
-    /** Persist the ciphertext cache atomically. */
+    /** Persist the ciphertext cache atomically. Synchronized: a background sync and a save can overlap. */
+    @Synchronized
     fun save() {
         val c = client ?: return
         val tmp = File(cacheFile.path + ".tmp")
@@ -98,10 +167,30 @@ object Vault {
         tmp.renameTo(cacheFile)
     }
 
+    /** Change the open vault and persist the result. */
+    fun <T> edit(change: (PiryClient) -> T): T = change(open()).also { save() }
+
+    /** Checks the master password against the stored header (Argon2id) without touching the open vault. */
+    fun checkPassword(password: String) {
+        unlockLocal(header!!, password, null).destroy()
+    }
+
+    @Synchronized
     private fun setClient(c: PiryClient) {
-        if (client !== c) client?.destroy()
-        client = c
+        val old = client
+        clientState.value = c
+        if (old !== c) old?.destroy()
         touch()
+        main.removeCallbacks(watchdog)
+        main.postDelayed(watchdog, WATCH_MS)
+    }
+
+    /** Locks in the background too: a vault left open in a backgrounded app still locks on time. */
+    private val watchdog = object : Runnable {
+        override fun run() {
+            checkAutoLock()
+            if (client != null) main.postDelayed(this, WATCH_MS)
+        }
     }
 
     /** First run. Blocking (Argon2id). Returns the recovery key to show once. */
@@ -129,14 +218,14 @@ object Vault {
     }
 
     /** Turn on sync with a new account holding this vault. Blocking. Returns the new recovery key. */
-    fun enableSyncNew(server: String, email: String, password: String): String {
-        val c = client ?: error("locked")
+    fun enableSyncNew(server: ServerUrl, email: String, password: String): String {
+        val c = open()
         SignUpFlow(c, header!!, email, password).use { flow ->
-            Api(server).drive { status, body -> flow.next(c, status, body) }
+            Api(server.value).drive { status, body -> flow.next(c, status, body) }
             val (account, recoveryKey) = flow.result()!!
             prefs.edit()
                 .putString("header", account.headerJson)
-                .putString("server", server.trimEnd('/'))
+                .putString("server", server.value)
                 .putString("email", account.email)
                 .apply()
             token = account.token
@@ -150,11 +239,11 @@ object Vault {
      * the whole setup; otherwise the unlocked local vault is merged into the account.
      * Returns how many local items were copied in.
      */
-    fun enableSyncExisting(server: String, email: String, password: String): Int {
+    fun enableSyncExisting(server: ServerUrl, email: String, password: String): Int {
         val local = client
         check(local != null || !isSetUp) { "locked" }
         SignInFlow(email, password).use { flow ->
-            Api(server).drive { status, body -> flow.next(status, body) }
+            Api(server.value).drive { status, body -> flow.next(status, body) }
             val (account, c) = flow.result()!!
             val sameKey = local != null && c.sameAccount(local)
             val copied = local?.let { c.mergeLocal(it).toInt() } ?: 0
@@ -162,7 +251,7 @@ object Vault {
             if (!sameKey) disableBiometric()
             prefs.edit()
                 .putString("header", account.headerJson)
-                .putString("server", server.trimEnd('/'))
+                .putString("server", server.value)
                 .putString("email", account.email)
                 .apply()
             token = account.token
@@ -222,12 +311,20 @@ object Vault {
 
     /** Lock if idle too long. Call on resume, and before any use the user did not start in Piry, such as autofill. */
     fun checkAutoLock() {
-        if (client != null && AutoLock.expired(lastActive, SystemClock.elapsedRealtime(), autoLockMs)) lock()
+        if (client != null && AutoLock.expired(lastActive, SystemClock.elapsedRealtime(), autoLockSecs * 1000)) lock()
     }
 
+    /** Milliseconds until auto-lock, for the status strip. */
+    fun autoLockRemainingMs(): Long = AutoLock.remainingMs(lastActive, SystemClock.elapsedRealtime(), autoLockSecs * 1000)
+
+    /** Forget the keys and clear Piry's copy from the clipboard. Safe to call when already locked. */
+    @Synchronized
     fun lock() {
-        client?.destroy()
-        client = null
+        main.removeCallbacks(watchdog)
+        val c = client
+        clientState.value = null
+        c?.destroy()
+        Clipboard.clearIfOurs()
     }
 
     /** Delete the vault from this device, signing out of sync if it was on. */

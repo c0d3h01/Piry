@@ -19,7 +19,8 @@ value class ServerUrl private constructor(val value: String) {
     }
 
     companion object {
-        private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "[::1]", "10.0.2.2")
+        /** Also listed in src/debug/res/xml/network_security_config.xml, which lets debug builds reach them. */
+        private val LOCAL_HOSTS = setOf("localhost", "127.0.0.1", "10.0.2.2")
 
         fun parse(input: String, debugBuild: Boolean): Result {
             val text = input.trim()

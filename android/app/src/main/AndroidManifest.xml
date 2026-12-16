@@ -25,9 +25,12 @@
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:networkSecurityConfig="@xml/network_security_config">
 
+        <!-- Handles configuration changes itself, so a rotation keeps what the user typed
+             without writing it to the saved-instance Bundle (docs/decisions.md D54). -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale|uiMode|layoutDirection|locale"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -39,6 +42,10 @@
             android:name=".autofill.AutofillUnlockActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <receiver
+            android:name=".ClipboardClearReceiver"
+            android:exported="false" />
 
         <service
             android:name=".autofill.PiryAutofillService"
