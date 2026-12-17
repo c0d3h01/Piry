@@ -253,3 +253,9 @@ Rotating the phone recreates the activity, and Compose then keeps state only thr
 - Any other exception shows "Something went wrong.", because its message can quote input, which may be vault data.
 - A vault that locked while an operation ran ends it silently.
 - Reverse: edit `AppUi.message`.
+
+## D90. Ice identity: pure black, one sky-blue accent, the cipher-grid logo
+
+- **What:** The owner chose the cipher-grid mark in the "Ice" colourway (white to sky blue on pure black). `design/tokens.json` now carries a neutral pure-black palette with `#7dd3fc` as the single accent, 4/6/10 px radii, and a 208 px left drawer; the mono face is kept only for secrets and codes. `design/logo.svg` is the master mark; the desktop, extension and Android launcher icons are generated from it.
+- **Why:** The orange tactical look was judged too bold. A neutral black surface with one cool accent reads as calmer and keeps contrast high (the token check still enforces it).
+- **Reverse:** Restore the colour block, radii and sizes in `design/tokens.json` from git history, run `node design/tokens.mjs`, and restore the icon files.
